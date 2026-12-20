@@ -1,0 +1,259 @@
+// 模擬兩個玩家跑完兩隻遊戲：npm test（會自己開伺服器）
+const { spawn } = require('child_process');
+const path = require('path');
+const assert = require('assert');
+const { io } = require('socket.io-client');
+const Core = require('../shared/equation-core');
+
+const PORT = 3999;
+const URL = `http://localhost:${PORT}`;
+
+function client() {
+  const s = io(URL, { transports: ['websocket'], forceNew: true });
+  s.last = null;
+  s.on('room:state', st => { s.last = st; });
+  return s;
+}
+const emit = (s, ev, data) => new Promise(r => s.emit(ev, data, r));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, ms = 3000) {
+  const t = Date.now();
+  while (Date.now() - t < ms) { if (fn()) return; await wait(20); }
+  throw new Error('timeout waiting for condition');
+}
+
+function coreTests() {
+  for (const eq of ['12+35=47', '2^3*5=40', '10/4*2=5', '9+2*3=15', '3*2^2=12', '19^0+3=4', '4^2^1=16']) {
+    assert.ok(Core.validate(eq).ok, `${eq} 應該成立：${Core.validate(eq).error}`);
+  }
+  const reject = {
+    '12+35=48': '唔成立', '12+35-47': '冇等號', '07+40=47': '0 開頭', '12+5=017': '右邊 0 開頭',
+    '1/0+1=12': '除以零', '12=12+00': '右邊有運算', '-1+48=47': '一元負號', '0^0+5=61': '0^0',
+    '1+2=3': '唔夠 8 格', '4^2^1=64': '次方係右結合，4^(2^1)=16',
+  };
+  for (const eq of Object.keys(reject)) assert.ok(!Core.validate(eq).ok, `${eq} 應該被拒（${reject[eq]}）`);
+  assert.deepStrictEqual(Core.score('12+35=47', '12+35=47'), Array(8).fill('green'));
+  assert.deepStrictEqual(Core.score('12+35=47', '13+34=47'), ['green', 'red', 'green', 'green', 'red', 'green', 'green', 'green']);
+  // 重複字元：秘密只有一個 4，所以只得一格亮黃燈
+  assert.deepStrictEqual(Core.score('12+35=47', '44+40=84'), ['yellow', 'red', 'green', 'red', 'red', 'green', 'red', 'red']);
+  console.log('✓ 算式核心測試通過');
+}
+
+async function equationGame() {
+  const a = client(), b = client();
+  const created = await emit(a, 'room:create', { game: 'equation', name: 'Sam', playerId: 'player-aaaa-1111' });
+  assert.ok(created.ok);
+  const joined = await emit(b, 'room:join', { code: created.code, name: 'Bob', playerId: 'player-bbbb-2222' });
+  assert.ok(joined.ok);
+  await until(() => a.last && a.last.state && b.last && b.last.state);
+  assert.strictEqual(a.last.state.phase, 'setup');
+
+  const bad = await emit(a, 'game:action', { type: 'secret', payload: { equation: '12+35=48' } });
+  assert.ok(bad.error, '唔成立嘅算式應該被拒');
+  assert.ok((await emit(a, 'game:action', { type: 'secret', payload: { equation: '12+35=47' } })).ok);
+  assert.ok((await emit(b, 'game:action', { type: 'secret', payload: { equation: '2^3*5=40' } })).ok);
+  await until(() => a.last.state.phase === 'play' && b.last.state.phase === 'play');
+  // 對手秘密唔應該喺遊戲中洩漏
+  assert.strictEqual(a.last.state.oppSecret, null);
+  assert.ok(!JSON.stringify(a.last).includes('2^3*5=40'), '秘密算式唔應該送去對手');
+
+  const first = a.last.state.turn; // round 1 → seat 0 先
+  assert.strictEqual(first, 0);
+  const wrongTurn = await emit(b, 'game:action', { type: 'guess', payload: { equation: '12+35=47' } });
+  assert.ok(wrongTurn.error);
+
+  // Sam 估錯一次、Bob 估錯一次、Sam 估中、Bob 估錯 → Sam 贏
+  assert.ok((await emit(a, 'game:action', { type: 'guess', payload: { equation: '10+30=40' } })).ok);
+  await until(() => b.last.state.turn === 1);
+  assert.ok((await emit(b, 'game:action', { type: 'guess', payload: { equation: '11+36=47' } })).ok);
+  await until(() => a.last.state.turn === 0);
+  assert.ok((await emit(a, 'game:action', { type: 'guess', payload: { equation: '2^3*5=40' } })).ok);
+  await until(() => b.last.state.turn === 1);
+  assert.strictEqual(a.last.state.phase, 'play', '要等對手同一回合估完先判');
+  assert.ok((await emit(b, 'game:action', { type: 'guess', payload: { equation: '13+34=47' } })).ok);
+  await until(() => a.last.state.phase === 'over');
+  assert.strictEqual(a.last.state.winner, 0);
+  assert.strictEqual(a.last.state.oppSecret, '2^3*5=40');
+  assert.deepStrictEqual(a.last.score, [1, 0]);
+
+  // 再嚟一局：Bob 先手
+  await emit(a, 'room:rematch', {});
+  await emit(b, 'room:rematch', {});
+  await until(() => a.last.round === 2 && a.last.state.phase === 'setup');
+  await emit(a, 'game:action', { type: 'secret', payload: { equation: '12+35=47' } });
+  await emit(b, 'game:action', { type: 'secret', payload: { equation: '12+35=47' } });
+  await until(() => a.last.state.phase === 'play');
+  assert.strictEqual(a.last.state.turn, 1);
+  // 同一回合雙方都估中 → 打和
+  await emit(b, 'game:action', { type: 'guess', payload: { equation: '12+35=47' } });
+  await until(() => a.last.state.turn === 0);
+  await emit(a, 'game:action', { type: 'guess', payload: { equation: '12+35=47' } });
+  await until(() => a.last.state.phase === 'over');
+  assert.strictEqual(a.last.state.winner, null);
+
+  // 重新連線：用同一個 playerId 返入房
+  b.disconnect();
+  await until(() => a.last.players[1].connected === false);
+  const b2 = client();
+  const rejoin = await emit(b2, 'room:join', { code: created.code, name: 'Bob', playerId: 'player-bbbb-2222' });
+  assert.ok(rejoin.ok);
+  await until(() => b2.last && b2.last.you === 1 && a.last.players[1].connected);
+  // 第三個人入唔到
+  const c = client();
+  const full = await emit(c, 'room:join', { code: created.code, name: 'Eve', playerId: 'player-cccc-3333' });
+  assert.ok(full.error);
+  [a, b2, c].forEach(s => s.disconnect());
+  console.log('✓ 算式紅綠燈對局測試通過');
+}
+
+function bfsPath(st, from, to, used) {
+  const N = st.size, prev = new Map([[from, -1]]), q = [from];
+  while (q.length) {
+    const c = q.shift();
+    if (c === to) break;
+    const r = Math.floor(c / N), k = c % N;
+    for (const n of [r > 0 && c - N, r < N - 1 && c + N, k > 0 && c - 1, k < N - 1 && c + 1]) {
+      if (n === false || prev.has(n) || st.blocked[n] || used.has(n)) continue;
+      if (n !== to && st.markers[n] >= 0) continue;
+      prev.set(n, c); q.push(n);
+    }
+  }
+  if (!prev.has(to)) return null;
+  const path = []; for (let c = to; c !== -1; c = prev.get(c)) path.unshift(c);
+  return path;
+}
+function freeCellInRow(st, row, fromRight) {
+  for (let t = 0; t < st.size; t++) {
+    const c = row * st.size + (fromRight ? st.size - 1 - t : t);
+    if (!st.blocked[c] && st.markers[c] < 0) return c;
+  }
+  return null;
+}
+
+async function colorLinkGame() {
+  const a = client(), b = client();
+  const { code } = await emit(a, 'room:create', { game: 'colorlink', name: 'Sam', playerId: 'player-aaaa-1111' });
+  await emit(b, 'room:join', { code, name: 'Bob', playerId: 'player-bbbb-2222' });
+  await until(() => a.last && a.last.state && b.last && b.last.state);
+  const socks = [a, b];
+  let st = a.last.state;
+  assert.strictEqual(st.phase, 'place');
+  assert.strictEqual(st.need, 1);
+  const P = st.turn, Q = 1 - P;
+
+  // 先攻放 1 個；放 2 個應該被拒
+  const c0 = freeCellInRow(st, 1), c0b = freeCellInRow(st, 2);
+  assert.ok((await emit(socks[P], 'game:action', { type: 'place', payload: { cells: [{ cell: c0, color: 0 }, { cell: c0b, color: 1 }] } })).error);
+  assert.ok((await emit(socks[P], 'game:action', { type: 'place', payload: { cells: [{ cell: c0, color: 0 }] } })).ok);
+  await until(() => a.last.state.turn === Q);
+  st = a.last.state;
+  assert.strictEqual(st.need, 2);
+  const c1 = freeCellInRow(st, 4), c2 = freeCellInRow(st, 7);
+  assert.ok((await emit(socks[Q], 'game:action', { type: 'place', payload: { cells: [{ cell: c1, color: 1 }, { cell: c2, color: 1 }] } })).error, '同色應該被拒');
+  assert.ok((await emit(socks[Q], 'game:action', { type: 'place', payload: { cells: [{ cell: c1, color: 1 }, { cell: c2, color: 2 }] } })).ok);
+  await until(() => a.last.state.turn === P);
+
+  // P 宣告無法連線 → Q 證明
+  assert.ok((await emit(socks[P], 'game:action', { type: 'challenge' })).ok);
+  await until(() => a.last.state.phase === 'prove');
+  st = a.last.state;
+  assert.strictEqual(st.prover, Q);
+  // 未補落單標記 → 被拒但唔扣分
+  assert.ok((await emit(socks[Q], 'game:action', { type: 'proof', payload: { extra: [], paths: {} } })).error);
+  // 太短嘅線 → 被拒
+  const nb = c0 + 1;
+  const shortTry = await emit(socks[Q], 'game:action', { type: 'proof', payload: { extra: [{ cell: nb, color: 0 }], paths: { 0: [c0, nb] } } });
+  assert.ok(shortTry.error, '未補齊／太短應該被拒');
+  // 正確證明：每色喺同一行最右邊補放，用 BFS 畫線
+  const used = new Set();
+  const extra = [], paths = {};
+  const work = { ...st, markers: st.markers.slice() };
+  for (const [color, cell, row] of [[0, c0, 1], [1, c1, 4], [2, c2, 7]]) {
+    const end = freeCellInRow(work, row, true);
+    work.markers[end] = color;
+    extra.push({ cell: end, color });
+  }
+  for (const [color, cell] of [[0, c0], [1, c1], [2, c2]]) {
+    const end = extra.find(x => x.color === color).cell;
+    const path = bfsPath(work, cell, end, used);
+    assert.ok(path && path.length >= 6, 'test board should allow a path');
+    path.forEach(x => used.add(x));
+    paths[color] = path;
+  }
+  const good = await emit(socks[Q], 'game:action', { type: 'proof', payload: { extra, paths } });
+  assert.ok(good.ok, good.error);
+  await until(() => a.last.state.phase === 'choose');
+  st = a.last.state;
+  assert.strictEqual(st.points[Q], 1);
+  assert.strictEqual(st.chooser, P, '輸家揀先後攻');
+  assert.ok(st.lastRound.paths && st.lastRound.paths[0]);
+
+  // P 揀自己先攻；之後用「宣告 + 放棄證明」快速打完
+  assert.ok((await emit(socks[P], 'game:action', { type: 'choose', payload: { first: 'me' } })).ok);
+  await until(() => a.last.state.phase === 'place' && a.last.state.roundNo === 2);
+  assert.strictEqual(a.last.state.turn, P);
+  let guard = 0;
+  while (a.last.state.phase !== 'over' && guard++ < 10) {
+    st = a.last.state;
+    if (st.phase === 'choose') {
+      await emit(socks[st.chooser], 'game:action', { type: 'choose', payload: { first: 'me' } });
+      await until(() => a.last.state.phase === 'place');
+      continue;
+    }
+    const placer = st.turn, other = 1 - placer;
+    const cell = freeCellInRow(st, 0);
+    await emit(socks[placer], 'game:action', { type: 'place', payload: { cells: [{ cell, color: 5 }] } });
+    await until(() => a.last.state.turn === other);
+    await emit(socks[other], 'game:action', { type: 'challenge' });
+    await until(() => a.last.state.phase === 'prove');
+    await emit(socks[placer], 'game:action', { type: 'giveup' });
+    await until(() => a.last.state.phase !== 'prove');
+  }
+  st = a.last.state;
+  assert.strictEqual(st.phase, 'over');
+  assert.ok(Math.max(...st.points) === 3);
+  assert.strictEqual(a.last.score[st.winner], 1);
+  console.log(`✓ 顏色連線對局測試通過（${st.roundNo} 回合，比分 ${st.points[0]}:${st.points[1]}）`);
+  a.disconnect(); b.disconnect();
+
+  // 超時
+  const CL = require('../games/colorlink');
+  const s2 = CL.create();
+  const t = s2.turn;
+  CL.onTimeout(s2, Date.now());
+  assert.strictEqual(s2.points[1 - t], 1, '放置超時應該輸該回合');
+  assert.strictEqual(s2.phase, 'choose');
+  CL.onTimeout(s2, Date.now());
+  assert.strictEqual(s2.phase, 'place');
+  assert.strictEqual(s2.turn, t, '揀先後攻超時：輸家自己先攻');
+  console.log('✓ 顏色連線超時測試通過');
+
+  // 證明檢查：太短、重疊
+  const { validateProof } = CL._internal;
+  const base = { blocked: new Array(100).fill(false), markers: new Array(100).fill(-1) };
+  base.markers[0] = 0; base.markers[5] = 0; base.markers[10] = 1; base.markers[12] = 1;
+  assert.ok(validateProof(base, { paths: { 0: [0, 1, 2, 3, 4, 5], 1: [10, 11, 12] } }).error.includes('最少'));
+  assert.ok(validateProof(base, { paths: { 0: [0, 1, 2, 3, 4, 5], 1: [10, 20, 21, 22, 12] } }).error, '太短');
+  assert.ok(validateProof(base, { paths: { 0: [0, 1, 2, 3, 4, 5], 1: [10, 20, 30, 31, 32, 22, 12] } }).ok === undefined);
+  assert.ok(!validateProof(base, { paths: { 0: [0, 1, 2, 3, 4, 5], 1: [10, 20, 30, 31, 32, 22, 12] } }).error);
+  assert.ok(validateProof(base, { paths: { 0: [0, 1, 11, 12, 13, 3, 4, 5], 1: [10, 20, 30, 31, 32, 22, 12] } }).error, '穿過標記');
+  assert.ok(validateProof(base, { paths: { 0: [0, 1, 2, 3, 4, 5], 1: [10, 11, 1, 2, 12].length ? [10, 20, 21, 11, 1, 2, 12] : [] } }).error, '重疊');
+  console.log('✓ 顏色連線證明檢查測試通過');
+}
+
+(async () => {
+  coreTests();
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT }, stdio: 'inherit' });
+  try {
+    await wait(800);
+    await equationGame();
+    await colorLinkGame();
+    console.log('全部測試通過');
+  } catch (e) {
+    console.error('✗ 測試失敗：', e);
+    process.exitCode = 1;
+  } finally {
+    srv.kill();
+    setTimeout(() => process.exit(process.exitCode || 0), 200);
+  }
+})();

@@ -1,0 +1,588 @@
+/* 魔鬼的計謀 — 線上對戰前端 */
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const $$ = s => [...document.querySelectorAll(s)];
+  const Core = window.EquationCore;
+
+  // ---------- 本機資料 ----------
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+    del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+  };
+  let playerId = store.get('dp_player');
+  if (!playerId) {
+    playerId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+    store.set('dp_player', playerId);
+  }
+  $('#nameInput').value = store.get('dp_name') || '';
+
+  // ---------- 狀態 ----------
+  let room = null;          // 伺服器送嚟嘅最新房間狀態
+  let clockOffset = 0;      // 伺服器時間 − 本機時間
+  let draft = '';           // 算式輸入中
+  let eqError = '';
+  let busy = false;
+
+  const socket = io({ transports: ['websocket', 'polling'] });
+
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { t.hidden = true; }, 2600);
+  }
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function myName() {
+    const n = $('#nameInput').value.trim().slice(0, 16);
+    if (n) store.set('dp_name', n);
+    return n || '玩家';
+  }
+  function show(id) { ['#lobby', '#waiting', '#game'].forEach(v => { $(v).hidden = v !== id; }); }
+
+  // ---------- 房間 ----------
+  function createRoom(game) {
+    socket.emit('room:create', { game, name: myName(), playerId }, res => {
+      if (res.error) return toast(res.error);
+      store.set('dp_room', res.code);
+    });
+  }
+  function joinRoom(code, silent) {
+    code = String(code || '').trim().toUpperCase();
+    if (code.length !== 4) { if (!silent) toast('請輸入 4 位房間碼'); return; }
+    socket.emit('room:join', { code, name: myName(), playerId }, res => {
+      if (res.error) {
+        store.del('dp_room');
+        if (!silent) toast(res.error);
+        return;
+      }
+      store.set('dp_room', res.code);
+    });
+  }
+  function leaveRoom() {
+    socket.emit('room:leave');
+    store.del('dp_room');
+    room = null;
+    history.replaceState(null, '', location.pathname);
+    $('#roomBadge').hidden = true;
+    show('#lobby');
+  }
+  function action(type, payload) {
+    if (busy) return;
+    busy = true;
+    socket.emit('game:action', { type, payload }, res => {
+      busy = false;
+      if (res.error) {
+        if (room && room.game === 'equation') { eqError = res.error; render(); }
+        else toast(res.error);
+        return;
+      }
+      draft = ''; eqError = '';
+    });
+  }
+
+  socket.on('connect', () => {
+    const saved = store.get('dp_room');
+    const fromUrl = new URLSearchParams(location.search).get('room');
+    if (saved) joinRoom(saved, true);
+    else if (fromUrl && store.get('dp_name')) joinRoom(fromUrl, false);
+    else if (fromUrl) $('#codeInput').value = fromUrl.toUpperCase();
+  });
+  socket.on('disconnect', () => { if (room) toast('連線中斷，嘗試重新連接…'); });
+  socket.on('room:kicked', msg => { toast(msg); room = null; show('#lobby'); });
+  socket.on('room:state', st => {
+    const prevRound = room && room.round;
+    clockOffset = st.serverNow - Date.now();
+    room = st;
+    if (prevRound !== st.round) { draft = ''; eqError = ''; }
+    render();
+  });
+
+  // ---------- 大廳事件 ----------
+  $$('.game-card').forEach(b => b.addEventListener('click', () => createRoom(b.dataset.game)));
+  $('#joinBtn').addEventListener('click', () => joinRoom($('#codeInput').value));
+  $('#codeInput').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(e.target.value); });
+  $$('.leaveBtn').forEach(b => b.addEventListener('click', leaveRoom));
+  $('#copyLinkBtn').addEventListener('click', async () => {
+    const url = `${location.origin}${location.pathname}?room=${room.code}`;
+    try { await navigator.clipboard.writeText(url); toast('已複製邀請連結'); }
+    catch { prompt('複製呢條連結畀對手：', url); }
+  });
+  $('#rematchBtn').addEventListener('click', () => {
+    socket.emit('room:rematch', {}, res => { if (res.error) toast(res.error); });
+  });
+
+  // ---------- 計時 ----------
+  setInterval(() => {
+    const el = $('#timer');
+    if (!el || !room || !room.state || !room.state.deadline) return;
+    const left = Math.max(0, Math.ceil((room.state.deadline - (Date.now() + clockOffset)) / 1000));
+    el.textContent = `${left}s`;
+    el.classList.toggle('low', left <= 10);
+  }, 250);
+
+  // ---------- 主渲染 ----------
+  function render() {
+    if (!room) { show('#lobby'); return; }
+    $('#roomBadge').hidden = false;
+    $('#roomBadge').textContent = `${room.gameName} · ${room.code}`;
+    if (!room.state) {
+      show('#waiting');
+      $('#waitCode').textContent = room.code;
+      $('#waitGame').textContent = room.gameName;
+      return;
+    }
+    show('#game');
+    renderScorebar();
+    if (room.game === 'equation') renderEquation();
+    else renderColorLink();
+    renderEnd();
+  }
+
+  function renderScorebar() {
+    const you = room.you;
+    const mark = seat => room.game === 'colorlink'
+      ? `<span class="dot" style="background:var(--p${seat});${seat === 1 ? 'border-radius:2px' : ''}"></span>` : '';
+    [0, 1].forEach(seat => {
+      const p = room.players[seat] || { name: '—', connected: false };
+      const el = $('#p' + seat);
+      el.className = 'player' + (seat === 1 ? ' right' : '') + (p.connected ? '' : ' offline');
+      const tag = seat === you ? '你' : (p.connected ? '對手' : '對手（離線）');
+      const inner = `<div><div class="name">${esc(p.name)}</div><div class="tag">${tag}</div></div>`;
+      el.innerHTML = seat === 1 ? inner + mark(seat) : mark(seat) + inner;
+    });
+    $('#series').textContent = `${room.score[0]} : ${room.score[1]}`;
+  }
+
+  function setStatus(text, mine, withTimer) {
+    const s = $('#status');
+    s.className = 'status' + (mine ? ' mine' : '');
+    s.innerHTML = `<span>${text}</span>` + (withTimer ? '<span id="timer" class="timer"></span>' : '');
+  }
+
+  function renderEnd() {
+    const st = room.state;
+    const over = st.phase === 'over';
+    $('#endPanel').hidden = !over;
+    if (!over) return;
+    const you = room.you;
+    $('#endTitle').textContent = st.winner === null ? '打和' : (st.winner === you ? '🏆 你贏咗！' : '你輸咗');
+    $('#endReason').textContent = st.endReason || '';
+    let extra = '';
+    if (room.game === 'equation') {
+      extra = `<p>對手嘅算式：<span class="secret-line">${esc(Core.display(st.oppSecret || ''))}</span></p>`;
+    }
+    if (room.game === 'colorlink') {
+      extra = '<ul class="cl-history">' + st.history.map(h =>
+        `<li>第 ${h.round} 回合：${esc((room.players[h.winner] || {}).name || '')} 得分 · ${esc(h.reason)}</li>`).join('') + '</ul>';
+    }
+    $('#endExtra').innerHTML = extra;
+    const voted = room.rematch[you];
+    const oppVoted = room.rematch[1 - you];
+    $('#rematchBtn').disabled = voted;
+    $('#rematchBtn').textContent = voted ? '等對手確認…' : (oppVoted ? '對手想再嚟，接受' : '再嚟一局');
+    setStatus('今局完結', false, false);
+  }
+
+  // ---------- 算式紅綠燈 ----------
+  function tileRow(eq, fb, opts = {}) {
+    let html = '<div class="tiles">';
+    if (opts.timeout) {
+      html += `<div class="tile timeout" style="grid-column:span 8;aspect-ratio:auto;padding:6px">超時</div>`;
+    } else {
+      for (let i = 0; i < 8; i++) {
+        const c = eq[i];
+        const cls = fb ? fb[i] : (c ? '' : 'empty') + (opts.cursor && i === eq.length ? ' cursor' : '');
+        html += `<div class="tile ${cls}">${c ? esc(Core.DISPLAY[c] || c) : '·'}</div>`;
+      }
+    }
+    return html + '</div>';
+  }
+
+  function keyStates(guesses) {
+    const rank = { red: 1, yellow: 2, green: 3 };
+    const out = {};
+    for (const g of guesses) {
+      if (!g.fb) continue;
+      [...g.eq].forEach((c, i) => {
+        const s = g.fb[i];
+        // 「紅」只喺呢個符號從未出現過黃/綠先標記
+        if (!out[c] || rank[s] > rank[out[c]]) out[c] = s;
+      });
+    }
+    return out;
+  }
+
+  function keyboard(states, disabled) {
+    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '+', '-', '*', '/', '^', '='];
+    let html = '<div class="keyboard">';
+    for (const k of keys) {
+      html += `<button class="key ${states[k] || ''}" data-key="${k}" ${disabled ? 'disabled' : ''}>${esc(Core.DISPLAY[k] || k)}</button>`;
+    }
+    html += `<button class="key wide" data-key="back" ${disabled ? 'disabled' : ''}>⌫ 刪除</button>`;
+    html += `<button class="key wide" data-key="clear" ${disabled ? 'disabled' : ''}>清除</button>`;
+    html += `<button class="key wide" data-key="enter" style="grid-column:span 4;background:var(--accent);color:#fff" ${disabled ? 'disabled' : ''}>確定</button>`;
+    return html + '</div>';
+  }
+
+  function eqCanType() {
+    const st = room && room.state;
+    if (!st || room.game !== 'equation') return false;
+    if (st.phase === 'setup') return !st.mySecret;
+    return st.phase === 'play' && st.turn === room.you;
+  }
+
+  function eqInput(key) {
+    if (!eqCanType()) return;
+    if (key === 'back') draft = draft.slice(0, -1);
+    else if (key === 'clear') draft = '';
+    else if (key === 'enter') {
+      const v = Core.validate(draft);
+      if (!v.ok) { eqError = v.error; render(); return; }
+      action(room.state.phase === 'setup' ? 'secret' : 'guess', { equation: draft });
+      return;
+    } else if (draft.length < 8) draft += key;
+    eqError = '';
+    render();
+  }
+
+  function renderEquation() {
+    const st = room.state;
+    const you = room.you;
+    const body = $('#gameBody');
+    let html = '';
+
+    if (st.phase === 'setup') {
+      if (!st.mySecret) {
+        setStatus('設定你嘅秘密算式（8 格，要成立）', true, false);
+        html += `<div class="card eq-entry">${tileRow(draft, null, { cursor: true })}
+          <div class="eq-error">${esc(eqError)}</div>${keyboard({}, false)}</div>`;
+      } else {
+        setStatus(st.oppReady ? '開始中…' : '等對手設定算式…', false, false);
+        html += `<div class="card center"><div class="muted">你嘅秘密算式</div>
+          <div class="secret-line">${esc(Core.display(st.mySecret))}</div></div>`;
+      }
+      body.innerHTML = html;
+      return;
+    }
+
+    const myTurn = st.phase === 'play' && st.turn === you;
+    if (st.phase === 'play') {
+      setStatus(myTurn ? `輪到你估（第 ${st.myGuesses.length + 1} / ${st.maxGuesses} 次）` : '對手估緊…', myTurn, true);
+    }
+    if (myTurn) {
+      html += `<div class="card eq-entry">${tileRow(draft, null, { cursor: true })}
+        <div class="eq-error">${esc(eqError)}</div>${keyboard(keyStates(st.myGuesses), false)}</div>`;
+    }
+
+    const board = (title, list, extra) => {
+      let h = `<div class="card board"><h3><span>${title}</span><span>${list.length}/${st.maxGuesses}</span></h3>${extra || ''}`;
+      if (!list.length) h += '<div class="muted small">未有紀錄</div>';
+      for (const g of list) h += tileRow(g.eq || '', g.fb, { timeout: g.timeout });
+      return h + '</div>';
+    };
+    html += '<div class="eq-boards">';
+    html += board('你估對手', st.myGuesses);
+    html += board('對手估你', st.oppGuesses,
+      `<div class="muted small" style="margin-bottom:8px">你嘅算式：<span class="secret-line" style="font-size:15px">${esc(Core.display(st.mySecret))}</span></div>`);
+    html += '</div>';
+    body.innerHTML = html;
+  }
+
+  $('#gameBody').addEventListener('click', e => {
+    const k = e.target.closest('[data-key]');
+    if (k) return eqInput(k.dataset.key);
+    if (room && room.game === 'colorlink') clClick(e);
+  });
+
+  document.addEventListener('keydown', e => {
+    if (!eqCanType() || e.target.tagName === 'INPUT') return;
+    let k = e.key;
+    if (k === 'x' || k === 'X') k = '*';
+    if (k === 'Backspace') k = 'back';
+    else if (k === 'Enter') k = 'enter';
+    else if (k === 'Escape') k = 'clear';
+    else if (!Core.SYMBOLS.includes(k)) return;
+    e.preventDefault();
+    eqInput(k);
+  });
+
+  // ---------- 顏色連線 ----------
+  const cl = { key: '', color: null, pending: [], extra: [], paths: {}, drag: null };
+
+  function clReset(st) {
+    const key = [st.roundNo, st.phase, st.turn, st.moveCount].join('|');
+    if (key === cl.key) return;
+    cl.key = key; cl.color = null; cl.pending = []; cl.extra = []; cl.paths = {}; cl.drag = null;
+  }
+  const clName = seat => esc((room.players[seat] || {}).name || '玩家');
+  function clAdj(a, b, n) {
+    return Math.abs(Math.floor(a / n) - Math.floor(b / n)) + Math.abs((a % n) - (b % n)) === 1;
+  }
+  function clProving() { const st = room.state; return st.phase === 'prove' && st.prover === room.you; }
+  function clMarkerAt(i) {
+    const st = room.state;
+    if (st.markers[i] >= 0) return st.markers[i];
+    const e = cl.extra.find(x => x.cell === i);
+    return e ? e.color : -1;
+  }
+  function clPathOwner(i) {
+    for (const c in cl.paths) if (cl.paths[c].includes(i)) return Number(c);
+    return -1;
+  }
+  function clComplete(c) {
+    const p = cl.paths[c];
+    return !!p && p.length >= 2 && p[p.length - 1] !== p[0] && clMarkerAt(p[p.length - 1]) === c;
+  }
+
+  function clBoardHTML(src) {
+    const { size, blocked, markers, paths, pending, lastPlaced, letters } = src;
+    const owner = {};
+    if (paths) for (const c in paths) for (const i of paths[c]) owner[i] = Number(c);
+    let h = `<div class="cl-board" id="clBoard" style="grid-template-columns:repeat(${size},1fr)">`;
+    for (let i = 0; i < size * size; i++) {
+      const pend = pending && pending.find(x => x.cell === i);
+      const m = markers[i] >= 0 ? markers[i] : (pend ? pend.color : -1);
+      let cls = 'cell';
+      let style = '';
+      let inner = '';
+      if (blocked[i]) cls += ' blocked';
+      else if (owner[i] !== undefined) { cls += ' path'; style = `--pc:var(--k${owner[i]})`; }
+      if (m >= 0) {
+        const mcls = 'marker' + (pend && pend.pending ? ' pending' : '') + (lastPlaced && lastPlaced.includes(i) ? ' last' : '');
+        inner = `<span class="${mcls}" style="background:var(--k${m})">${letters[m]}</span>`;
+      }
+      h += `<div class="${cls}" data-cell="${i}" style="${style}">${inner}</div>`;
+    }
+    return h + '</div>';
+  }
+
+  function clCurrentBoard() {
+    const st = room.state;
+    const proving = clProving();
+    const pending = [...cl.pending.map(x => ({ ...x, pending: true })), ...(proving ? cl.extra.map(x => ({ ...x, pending: true })) : [])];
+    return clBoardHTML({
+      size: st.size, letters: st.letters, blocked: st.blocked, markers: st.markers,
+      paths: proving ? cl.paths : null, pending, lastPlaced: st.phase === 'place' ? st.lastPlaced : null,
+    });
+  }
+
+  function clDrawBoard() {
+    const el = $('#clBoard');
+    if (el) el.outerHTML = clCurrentBoard();
+    const pal = $('#clPalette');
+    if (pal) pal.outerHTML = clPaletteHTML();
+    const act = $('#clActions');
+    if (act) act.outerHTML = clActionsHTML();
+  }
+
+  function clPaletteHTML() {
+    const st = room.state;
+    const myPlace = st.phase === 'place' && st.turn === room.you;
+    const proving = clProving();
+    let h = '<div class="cl-palette" id="clPalette">';
+    for (let k = 0; k < st.numColors; k++) {
+      const n = st.counts[k];
+      let sub = '●'.repeat(2 - n) + '○'.repeat(n);
+      let disabled = true;
+      let extraCls = '';
+      if (myPlace) {
+        const inPending = cl.pending.some(x => x.color === k);
+        disabled = n >= 2 || (inPending && cl.color !== k);
+        if (inPending) extraCls = ' used';
+      } else if (proving) {
+        const unpaired = n === 1;
+        const hasExtra = cl.extra.some(x => x.color === k);
+        if (unpaired && !hasExtra) { disabled = false; sub = '要補放'; extraCls = ' need'; }
+        else if (unpaired && hasExtra) { disabled = false; sub = '已補（撳取消）'; }
+        if (n > 0) {
+          const p = cl.paths[k];
+          if (clComplete(k)) sub = p.length >= st.minPath ? `✓ ${p.length} 格` : `✗ ${p.length} 格`;
+          else if (n === 2 || hasExtra) sub = p ? `${p.length} 格…` : '未畫';
+        }
+        if (n === 0) sub = '—';
+      }
+      if (cl.color === k) extraCls += ' selected';
+      h += `<button class="chip${extraCls}" data-cl-act="color" data-color="${k}" ${disabled ? 'disabled' : ''}>
+        <span class="chip-dot" style="background:var(--k${k})">${st.letters[k]}</span><span class="chip-sub">${sub}</span></button>`;
+    }
+    return h + '</div>';
+  }
+
+  function clActionsHTML() {
+    const st = room.state;
+    const you = room.you;
+    let h = '<div class="row gap" id="clActions">';
+    if (st.phase === 'place' && st.turn === you) {
+      if (st.need > 0) {
+        h += `<button class="btn primary" data-cl-act="confirm" ${cl.pending.length === st.need ? '' : 'disabled'}>確定放置（${cl.pending.length}/${st.need}）</button>`;
+      }
+      if (st.lastPlacer === 1 - you) h += '<button class="btn danger" data-cl-act="challenge">宣告無法連線</button>';
+      if (st.need === 0) h += '<button class="btn ghost" data-cl-act="concede">認輸本回合</button>';
+    } else if (clProving()) {
+      h += '<button class="btn primary" data-cl-act="proof">提交證明</button>';
+      h += '<button class="btn" data-cl-act="clearPaths">清除所有線</button>';
+      h += '<button class="btn ghost" data-cl-act="giveup">放棄證明</button>';
+    } else if (st.phase === 'choose' && st.chooser === you) {
+      h += '<button class="btn primary" data-cl-act="first" data-first="me">我先攻</button>';
+      h += '<button class="btn" data-cl-act="first" data-first="opp">對手先攻</button>';
+    }
+    return h + '</div>';
+  }
+
+  function renderColorLink() {
+    const st = room.state;
+    const you = room.you;
+    clReset(st);
+
+    if (st.phase === 'place') {
+      const mine = st.turn === you;
+      let txt;
+      if (mine) {
+        if (st.need === 0) txt = '28 個標記已經放完：你要宣告無法連線，或者認輸本回合';
+        else if (st.need === 1 && st.moveCount === 0) txt = '你先攻：揀顏色，放 1 個標記';
+        else txt = `輪到你：放 ${st.need} 個唔同顏色嘅標記`;
+      } else txt = `${clName(st.turn)} 放置緊標記…`;
+      setStatus(txt, mine, true);
+    } else if (st.phase === 'prove') {
+      if (st.prover === you) setStatus(`${clName(st.declarer)} 宣告無法連線！補齊落單標記，畫線證明全部連得通`, true, true);
+      else setStatus(`你宣告咗無法連線，等 ${clName(st.prover)} 證明…`, false, true);
+    } else if (st.phase === 'choose') {
+      setStatus(st.chooser === you ? '你上回合輸咗：揀下回合先攻定後攻' : `等 ${clName(st.chooser)} 揀先後攻…`, st.chooser === you, true);
+    }
+
+    let h = '<div class="card cl-wrap">';
+    h += `<div class="cl-info"><span>第 ${st.roundNo} 回合</span>
+      <span class="cl-points"><b>${clName(0)}</b> ${st.points[0]} : ${st.points[1]} <b>${clName(1)}</b></span>
+      <span>先得 ${st.target} 分</span></div>`;
+
+    if (st.lastRound && (st.phase === 'choose' || st.phase === 'over')) {
+      const lr = st.lastRound;
+      h += `<div class="cl-result">第 ${lr.round} 回合：<b>${clName(lr.winner)}</b> 得 1 分 · ${esc(lr.reason)}</div>`;
+      h += clBoardHTML({ size: st.size, letters: st.letters, blocked: lr.blocked, markers: lr.markers, paths: lr.paths });
+    } else {
+      if (st.phase === 'place' && st.roundNo === 1 && st.moveCount === 0 && st.coinToss !== null) {
+        h += `<div class="cl-result">擲硬幣結果：<b>${clName(st.coinToss)}</b> 先攻</div>`;
+      }
+      if (clProving()) {
+        h += `<div class="muted small cl-help">由標記開始拖（或逐格撳）畫線；每條線連埋兩端最少 ${st.minPath} 格，唔可以重疊、交叉或者穿過其他標記同障礙。撳顏色可以補放落單標記。</div>`;
+      } else if (st.phase === 'place' && st.turn === you && st.need > 0) {
+        h += '<div class="muted small cl-help">先撳下面顏色，再撳棋盤空格放標記；再撳一次可以收返。</div>';
+      }
+      h += clCurrentBoard();
+    }
+    if (st.phase === 'place' || st.phase === 'prove') h += clPaletteHTML();
+    h += clActionsHTML();
+    h += '</div>';
+    $('#gameBody').innerHTML = h;
+  }
+
+  function clClick(e) {
+    const st = room.state;
+    const btn = e.target.closest('[data-cl-act]');
+    if (btn && !btn.disabled) {
+      const act = btn.dataset.clAct;
+      if (act === 'color') {
+        const k = Number(btn.dataset.color);
+        if (clProving()) {
+          const ex = cl.extra.findIndex(x => x.color === k);
+          if (ex >= 0) { cl.extra.splice(ex, 1); delete cl.paths[k]; cl.color = null; }
+          else if (st.counts[k] === 1) cl.color = cl.color === k ? null : k;
+        } else {
+          cl.color = cl.color === k ? null : k;
+        }
+        clDrawBoard();
+      } else if (act === 'confirm') {
+        action('place', { cells: cl.pending.map(x => ({ cell: x.cell, color: x.color })) });
+      } else if (act === 'challenge') {
+        if (confirm('確定宣告無法連線？對手會有 5 分鐘證明；證明成功佢得分，失敗你得分。')) action('challenge', {});
+      } else if (act === 'concede') {
+        if (confirm('確定認輸本回合？')) action('concede', {});
+      } else if (act === 'proof') {
+        const paths = {};
+        for (const c in cl.paths) paths[c] = cl.paths[c];
+        action('proof', { extra: cl.extra, paths });
+      } else if (act === 'clearPaths') {
+        cl.paths = {}; clDrawBoard();
+      } else if (act === 'giveup') {
+        if (confirm('確定放棄證明？對手會得 1 分。')) action('giveup', {});
+      } else if (act === 'first') {
+        action('choose', { first: btn.dataset.first });
+      }
+      return;
+    }
+    // 放置階段：撳格
+    const cellEl = e.target.closest('#clBoard [data-cell]');
+    if (!cellEl || !(st.phase === 'place' && st.turn === room.you)) return;
+    const i = Number(cellEl.dataset.cell);
+    const pi = cl.pending.findIndex(x => x.cell === i);
+    if (pi >= 0) { cl.pending.splice(pi, 1); clDrawBoard(); return; }
+    if (st.blocked[i] || st.markers[i] >= 0) return;
+    if (cl.color === null) { toast('先揀一隻顏色'); return; }
+    const same = cl.pending.findIndex(x => x.color === cl.color);
+    if (same >= 0) cl.pending[same].cell = i;
+    else if (cl.pending.length >= st.need) { toast(`今次只可以放 ${st.need} 個`); return; }
+    else cl.pending.push({ cell: i, color: cl.color });
+    cl.color = null;
+    clDrawBoard();
+  }
+
+  // 證明階段：拖拉畫線
+  function clCellFromPoint(x, y) {
+    const el = document.elementFromPoint(x, y);
+    const c = el && el.closest('#clBoard [data-cell]');
+    return c ? Number(c.dataset.cell) : null;
+  }
+  function clDown(i) {
+    const st = room.state;
+    if (cl.color !== null) {
+      if (!st.blocked[i] && clMarkerAt(i) < 0 && clPathOwner(i) < 0) {
+        cl.extra.push({ cell: i, color: cl.color });
+        cl.color = null;
+      }
+      return clDrawBoard();
+    }
+    const m = clMarkerAt(i);
+    if (m >= 0) { cl.paths[m] = [i]; cl.drag = m; return clDrawBoard(); }
+    const c = clPathOwner(i);
+    if (c >= 0) {
+      const p = cl.paths[c];
+      cl.paths[c] = p.slice(0, p.indexOf(i) + 1);
+      cl.drag = c;
+      return clDrawBoard();
+    }
+  }
+  function clMove(i) {
+    const st = room.state;
+    const c = cl.drag;
+    if (c === null || c === undefined) return;
+    const p = cl.paths[c];
+    const last = p[p.length - 1];
+    if (i === last) return;
+    if (p.length >= 2 && i === p[p.length - 2]) { p.pop(); return clDrawBoard(); }
+    if (!clAdj(last, i, st.size) || clComplete(c) || st.blocked[i]) return;
+    const m = clMarkerAt(i);
+    if (m >= 0 && (m !== c || i === p[0])) return;
+    const owner = clPathOwner(i);
+    if (owner >= 0) return;
+    p.push(i);
+    clDrawBoard();
+  }
+  const gb = $('#gameBody');
+  gb.addEventListener('pointerdown', e => {
+    if (!room || room.game !== 'colorlink' || !clProving()) return;
+    const i = clCellFromPoint(e.clientX, e.clientY);
+    if (i === null) return;
+    e.preventDefault();
+    clDown(i);
+  });
+  gb.addEventListener('pointermove', e => {
+    if (cl.drag === null || cl.drag === undefined) return;
+    const i = clCellFromPoint(e.clientX, e.clientY);
+    if (i !== null) clMove(i);
+  });
+  window.addEventListener('pointerup', () => { cl.drag = null; });
+  window.addEventListener('pointercancel', () => { cl.drag = null; });
+})();

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>魔鬼的計謀 · 線上對戰</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">魔鬼的計謀 <span>線上對戰</span></div>
+    <div id="roomBadge" class="room-badge" hidden></div>
+  </header>
+
+  <main id="app">
+    <!-- 大廳 -->
+    <section id="lobby" class="view">
+      <div class="card">
+        <label class="field">
+          <span>你嘅名</span>
+          <input id="nameInput" maxlength="16" placeholder="例如：Sam">
+        </label>
+      </div>
+
+      <h2 class="section-title">開新房間</h2>
+      <div class="game-grid">
+        <button class="game-card" data-game="equation">
+          <div class="game-icon lights"><i class="g"></i><i class="y"></i><i class="r"></i></div>
+          <div class="game-name">算式紅綠燈</div>
+          <div class="game-desc">設定秘密算式，靠紅黃綠燈提示估中對手條式。</div>
+        </button>
+        <button class="game-card" data-game="colorlink">
+          <div class="game-icon swatches"><i></i><i></i><i></i><i></i></div>
+          <div class="game-name">顏色連線</div>
+          <div class="game-desc">輪流放標記，要保證同色可以連線；覺得對手放到連唔通就宣告「無法連線」。</div>
+        </button>
+      </div>
+
+      <h2 class="section-title">加入房間</h2>
+      <div class="card join-row">
+        <input id="codeInput" maxlength="4" placeholder="房間碼" autocapitalize="characters">
+        <button id="joinBtn" class="btn primary">加入</button>
+      </div>
+
+      <details class="card rules">
+        <summary>遊戲規則</summary>
+        <h3>算式紅綠燈</h3>
+        <ul>
+          <li>雙方各自設定一條 8 格、成立嘅算式，例如 <code>12+35=47</code>、<code>2^3×5=40</code>。</li>
+          <li>可用 0–9、+ − × ÷ ^ 同一個 =；「=」右邊只可以係一個數字；數字唔可以用 0 開頭。</li>
+          <li>運算次序：^ 先，然後 × ÷，最後 + −。任何數嘅 0 次方都係 1。</li>
+          <li>輪流估對手條算式，估嘅都要係成立嘅算式。🟢 啱字啱位、🟡 有呢個字但位唔啱、🔴 冇。</li>
+          <li>每回合雙方次數相同先判勝負：較少次數估中嘅贏；同回合都估中就打和。</li>
+          <li>每人最多 8 次；都估唔中就比最多綠燈，再比黃燈。每次限時 120 秒，超時當用咗一次。</li>
+        </ul>
+        <h3>顏色連線</h3>
+        <ul>
+          <li>14 種顏色（A–N），每種 2 個標記，總共 28 個。棋盤 10×10，每回合可能有少量障礙格。</li>
+          <li>第 1 回合擲硬幣決定先攻；之後由上回合輸咗嘅人揀先攻定後攻。</li>
+          <li>先攻先放 1 個標記；之後雙方輪流，每次放 2 個唔同顏色嘅標記，限時 3 分鐘，超時輸咗嗰回合。</li>
+          <li>同色兩個標記之間嘅路線唔可以重疊、交叉或者穿過其他標記；連埋兩端最少 6 格長。落單嘅標記之後補返另一半時都要接得到。</li>
+          <li>輪到你嗰陣，可以宣告「無法連線」：最後放標記嗰位有 5 分鐘補齊所有落單標記，並畫線證明全部連得通。</li>
+          <li>證明成功，證明者得 1 分；失敗、放棄或者超時，宣告者得 1 分。</li>
+          <li>最多 5 回合，先得 3 分贏。</li>
+        </ul>
+      </details>
+    </section>
+
+    <!-- 等待對手 -->
+    <section id="waiting" class="view" hidden>
+      <div class="card center">
+        <div class="muted">房間碼</div>
+        <div id="waitCode" class="big-code"></div>
+        <div class="muted" id="waitGame"></div>
+        <div class="row gap">
+          <button id="copyLinkBtn" class="btn">複製邀請連結</button>
+          <button class="btn ghost leaveBtn">離開</button>
+        </div>
+        <p class="muted small">等緊對手加入…</p>
+      </div>
+    </section>
+
+    <!-- 遊戲 -->
+    <section id="game" class="view" hidden>
+      <div class="scorebar">
+        <div class="player" id="p0"></div>
+        <div class="series" id="series"></div>
+        <div class="player right" id="p1"></div>
+      </div>
+      <div id="status" class="status"></div>
+      <div id="gameBody"></div>
+      <div id="endPanel" class="card center" hidden>
+        <div id="endTitle" class="end-title"></div>
+        <div id="endReason" class="muted"></div>
+        <div id="endExtra"></div>
+        <div class="row gap">
+          <button id="rematchBtn" class="btn primary">再嚟一局</button>
+          <button class="btn ghost leaveBtn">離開房間</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/shared/equation-core.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
