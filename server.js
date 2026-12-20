@@ -9,6 +9,11 @@ const GAMES = {
   equation: require('./games/equation'),
   colorlink: require('./games/colorlink'),
 };
+const BOTS = {
+  equation: require('./games/equation-bot'),
+  colorlink: require('./games/colorlink-bot'),
+};
+const BOT_LEVELS = { easy: '簡單', hard: '困難' };
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
@@ -40,7 +45,8 @@ function roomView(room, seat) {
     game: room.game,
     gameName: game.name,
     you: seat,
-    players: room.players.map(p => ({ name: p.name, connected: !!p.socketId })),
+    players: room.players.map(p => ({ name: p.name, connected: !!(p.bot || p.socketId), bot: !!p.bot })),
+    vsBot: !!room.bot,
     score: room.score,
     round: room.round,
     rematch: room.rematch,
@@ -73,15 +79,46 @@ function afterChange(room) {
     room.state._scored = true;
     const w = game.winner(room.state);
     if (w === 0 || w === 1) room.score[w]++;
+    if (room.bot) room.rematch[room.bot.seat] = true; // 電腦永遠願意再嚟
   }
   room.lastActive = Date.now();
   schedule(room);
+  scheduleBot(room);
   broadcast(room);
+}
+
+// 電腦玩家：輪到佢就等一陣（似人諗緊嘢）再出手
+function scheduleBot(room) {
+  clearTimeout(room.botTimer);
+  room.botTimer = null;
+  if (!room.bot || !room.state) return;
+  const game = GAMES[room.game], bot = BOTS[room.game], seat = room.bot.seat;
+  const st = room.state;
+  if (game.isOver(st) || !bot.needsAction(st, seat)) return;
+  room.botTimer = setTimeout(() => {
+    room.botTimer = null;
+    if (!rooms.has(room.code) || room.state !== st || !bot.needsAction(st, seat)) return;
+    let result;
+    try {
+      const a = bot.act(st, seat, room.bot.difficulty, room.botMem);
+      result = game.handle(st, seat, a.type, a.payload, Date.now());
+      if (result.error) console.error('[bot]', room.game, a.type, result.error);
+    } catch (e) {
+      console.error('[bot] crashed', e);
+      result = { error: e.message };
+    }
+    if (result.error && bot.fallback) {
+      const f = bot.fallback(st, seat);
+      if (f) game.handle(st, seat, f.type, f.payload, Date.now());
+    }
+    afterChange(room);
+  }, 900 + Math.random() * 1300);
 }
 
 function startRound(room) {
   room.round++;
   room.rematch = [false, false];
+  room.botMem = {};
   room.state = GAMES[room.game].create(room.round % 2 === 1 ? 0 : 1); // 每局輪流先手
   afterChange(room);
 }
@@ -108,12 +145,19 @@ io.on('connection', socket => {
       code: newCode(), game,
       players: [{ id: playerId, name: cleanName(msg.name), socketId: null }],
       state: null, score: [0, 0], round: 0, rematch: [false, false],
-      timer: null, lastActive: Date.now(),
+      timer: null, lastActive: Date.now(), bot: null, botMem: {}, botTimer: null,
     };
     rooms.set(room.code, room);
     attach(socket, room, 0);
     reply(ack, { ok: true, code: room.code });
-    broadcast(room);
+    const level = msg.opponent;
+    if (BOT_LEVELS[level]) {
+      room.bot = { seat: 1, difficulty: level };
+      room.players.push({ id: 'bot', name: `電腦（${BOT_LEVELS[level]}）`, socketId: null, bot: true });
+      startRound(room);
+    } else {
+      broadcast(room);
+    }
   });
 
   socket.on('room:join', (msg, ack) => {
@@ -181,6 +225,7 @@ setInterval(() => {
     const anyone = room.players.some(p => p.socketId);
     if (!anyone && now - room.lastActive > ROOM_IDLE_MS) {
       clearTimeout(room.timer);
+      clearTimeout(room.botTimer);
       rooms.delete(code);
     }
   }

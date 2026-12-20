@@ -99,6 +99,10 @@ input:focus { border-color: var(--accent); }
 
 .big-code { font-family: var(--mono); font-size: 44px; font-weight: 800; letter-spacing: .25em; color: var(--accent); }
 
+.segmented { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px; }
+.seg { background: transparent; border: 0; border-radius: var(--radius-sm); padding: 9px 4px; font-weight: 600; font-size: 14px; color: var(--muted); }
+.seg.active { background: var(--accent); color: var(--accent-text); }
+
 /* 對局 */
 .scorebar {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px;

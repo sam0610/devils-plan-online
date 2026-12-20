@@ -241,6 +241,52 @@ async function colorLinkGame() {
   console.log('✓ 顏色連線證明檢查測試通過');
 }
 
+async function botGames() {
+  // 算式紅綠燈 vs 電腦（困難）
+  const a = client();
+  const r = await emit(a, 'room:create', { game: 'equation', name: 'Sam', playerId: 'player-aaaa-1111', opponent: 'hard' });
+  assert.ok(r.ok);
+  await until(() => a.last && a.last.state && a.last.vsBot && a.last.players[1].bot);
+  assert.ok((await emit(a, 'game:action', { type: 'secret', payload: { equation: '12+35=47' } })).ok);
+  await until(() => a.last.state.phase === 'play', 8000);
+  let guard = 0;
+  while (a.last.state.phase === 'play' && guard++ < 20) {
+    if (a.last.state.turn === 0) {
+      await emit(a, 'game:action', { type: 'guess', payload: { equation: '2^3*5=40' } });
+    }
+    await until(() => a.last.state.phase !== 'play' || a.last.state.turn === 0, 10000);
+  }
+  const st = a.last.state;
+  assert.strictEqual(st.phase, 'over');
+  assert.ok(st.oppGuesses.length >= 1, '電腦應該有估過');
+  assert.strictEqual(a.last.rematch[1], true, '電腦自動同意再嚟');
+  console.log(`✓ 算式紅綠燈 vs 電腦（電腦用 ${st.oppGuesses.length} 次，${st.winner === 1 ? '電腦贏' : st.winner === 0 ? '你贏' : '打和'}）`);
+  a.disconnect();
+
+  // 顏色連線 vs 電腦（困難）：放一步，等電腦放，再宣告 → 電腦應該證明到
+  const b = client();
+  await emit(b, 'room:create', { game: 'colorlink', name: 'Sam', playerId: 'player-aaaa-1111', opponent: 'hard' });
+  await until(() => b.last && b.last.state && b.last.state.phase === 'place');
+  if (b.last.state.turn === 1) await until(() => b.last.state.turn === 0, 15000); // 電腦先攻
+  let s2 = b.last.state;
+  const movesBefore = s2.moveCount;
+  const cell = freeCellInRow(s2, 5);
+  const color = s2.counts.findIndex(n => n === 0);
+  assert.ok((await emit(b, 'game:action', { type: 'place', payload: { cells: s2.need === 1 ? [{ cell, color }] : [{ cell, color }, { cell: freeCellInRow(s2, 8), color: color + 1 }] } })).ok);
+  await until(() => b.last.state.phase !== 'place' || b.last.state.moveCount >= movesBefore + 2, 20000);
+  if (b.last.state.phase === 'place') {
+    const ch = await emit(b, 'game:action', { type: 'challenge' });
+    assert.ok(ch.ok, JSON.stringify(ch));
+    await until(() => b.last.state.phase === 'choose' || b.last.state.phase === 'over', 20000);
+    s2 = b.last.state;
+    assert.strictEqual(s2.points[1], 1, `電腦應該證明成功：${s2.lastRound && s2.lastRound.reason}`);
+    console.log('✓ 顏色連線 vs 電腦（電腦證明成功）');
+  } else {
+    console.log(`✓ 顏色連線 vs 電腦（電腦選擇咗：${b.last.state.phase}）`);
+  }
+  b.disconnect();
+}
+
 (async () => {
   coreTests();
   const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT }, stdio: 'inherit' });
@@ -248,6 +294,7 @@ async function colorLinkGame() {
     await wait(800);
     await equationGame();
     await colorLinkGame();
+    await botGames();
     console.log('全部測試通過');
   } catch (e) {
     console.error('✗ 測試失敗：', e);

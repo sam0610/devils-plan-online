@@ -43,8 +43,21 @@
   function show(id) { ['#lobby', '#waiting', '#game'].forEach(v => { $(v).hidden = v !== id; }); }
 
   // ---------- 房間 ----------
+  let opponent = store.get('dp_opponent') || 'human';
+  function setOpponent(v) {
+    opponent = v;
+    store.set('dp_opponent', v);
+    $$('.seg').forEach(b => {
+      const on = b.dataset.opponent === v;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', on);
+    });
+  }
+  setOpponent(opponent);
+  $$('.seg').forEach(b => b.addEventListener('click', () => setOpponent(b.dataset.opponent)));
+
   function createRoom(game) {
-    socket.emit('room:create', { game, name: myName(), playerId }, res => {
+    socket.emit('room:create', { game, name: myName(), playerId, opponent }, res => {
       if (res.error) return toast(res.error);
       store.set('dp_room', res.code);
     });
@@ -149,7 +162,7 @@
       const p = room.players[seat] || { name: '—', connected: false };
       const el = $('#p' + seat);
       el.className = 'player' + (seat === 1 ? ' right' : '') + (p.connected ? '' : ' offline');
-      const tag = seat === you ? '你' : (p.connected ? '對手' : '對手（離線）');
+      const tag = seat === you ? '你' : (p.bot ? '電腦' : (p.connected ? '對手' : '對手（離線）'));
       const inner = `<div><div class="name">${esc(p.name)}</div><div class="tag">${tag}</div></div>`;
       el.innerHTML = seat === 1 ? inner + mark(seat) : mark(seat) + inner;
     });
@@ -182,7 +195,7 @@
     const voted = room.rematch[you];
     const oppVoted = room.rematch[1 - you];
     $('#rematchBtn').disabled = voted;
-    $('#rematchBtn').textContent = voted ? '等對手確認…' : (oppVoted ? '對手想再嚟，接受' : '再嚟一局');
+    $('#rematchBtn').textContent = voted ? '等對手確認…' : (oppVoted && !room.vsBot ? '對手想再嚟，接受' : '再嚟一局');
     setStatus('今局完結', false, false);
   }
 
@@ -260,7 +273,7 @@
         html += `<div class="card eq-entry">${tileRow(draft, null, { cursor: true })}
           <div class="eq-error">${esc(eqError)}</div>${keyboard({}, false)}</div>`;
       } else {
-        setStatus(st.oppReady ? '開始中…' : '等對手設定算式…', false, false);
+        setStatus(st.oppReady ? '開始中…' : (room.vsBot ? '電腦設定緊算式…' : '等對手設定算式…'), false, false);
         html += `<div class="card center"><div class="muted">你嘅秘密算式</div>
           <div class="secret-line">${esc(Core.display(st.mySecret))}</div></div>`;
       }
@@ -270,7 +283,7 @@
 
     const myTurn = st.phase === 'play' && st.turn === you;
     if (st.phase === 'play') {
-      setStatus(myTurn ? `輪到你估（第 ${st.myGuesses.length + 1} / ${st.maxGuesses} 次）` : '對手估緊…', myTurn, true);
+      setStatus(myTurn ? `輪到你估（第 ${st.myGuesses.length + 1} / ${st.maxGuesses} 次）` : (room.vsBot ? '電腦諗緊…' : '對手估緊…'), myTurn, true);
     }
     if (myTurn) {
       html += `<div class="card eq-entry">${tileRow(draft, null, { cursor: true })}
@@ -444,11 +457,12 @@
         if (st.need === 0) txt = '28 個標記已經放完：你要宣告無法連線，或者認輸本回合';
         else if (st.need === 1 && st.moveCount === 0) txt = '你先攻：揀顏色，放 1 個標記';
         else txt = `輪到你：放 ${st.need} 個唔同顏色嘅標記`;
-      } else txt = `${clName(st.turn)} 放置緊標記…`;
+      } else txt = room.vsBot ? '電腦諗緊放邊度…' : `${clName(st.turn)} 放置緊標記…`;
       setStatus(txt, mine, true);
     } else if (st.phase === 'prove') {
       if (st.prover === you) setStatus(`${clName(st.declarer)} 宣告無法連線！補齊落單標記，畫線證明全部連得通`, true, true);
       else setStatus(`你宣告咗無法連線，等 ${clName(st.prover)} 證明…`, false, true);
+      // 電腦證明期間顯示佢諗緊
     } else if (st.phase === 'choose') {
       setStatus(st.chooser === you ? '你上回合輸咗：揀下回合先攻定後攻' : `等 ${clName(st.chooser)} 揀先後攻…`, st.chooser === you, true);
     }
