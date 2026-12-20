@@ -25,7 +25,7 @@
   let eqError = '';
   let busy = false;
 
-  const socket = io({ transports: ['websocket', 'polling'] });
+  const socket = io(); // 先用 HTTP 長輪詢，再自動升級做 WebSocket（公司網絡擋 WebSocket 都用得）
 
   function toast(msg) {
     const t = $('#toast');
