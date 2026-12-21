@@ -62,8 +62,11 @@ async function equationGame() {
   const wrongTurn = await emit(b, 'game:action', { type: 'guess', payload: { equation: '12+35=47' } });
   assert.ok(wrongTurn.error);
 
-  // Sam 估錯一次、Bob 估錯一次、Sam 估中、Bob 估錯 → Sam 贏
-  assert.ok((await emit(a, 'game:action', { type: 'guess', payload: { equation: '10+30=40' } })).ok);
+  // 估嘅唔使成立：唔夠 8 格／怪符號會被拒，亂砌 8 格就得
+  assert.ok((await emit(a, 'game:action', { type: 'guess', payload: { equation: '1234' } })).error);
+  assert.ok((await emit(a, 'game:action', { type: 'guess', payload: { equation: '1234567x' } })).error);
+  // Sam 用唔成立嘅「算式」估一次、Bob 估錯一次、Sam 估中、Bob 估錯 → Sam 贏
+  assert.ok((await emit(a, 'game:action', { type: 'guess', payload: { equation: '++==1234' } })).ok);
   await until(() => b.last.state.turn === 1);
   assert.ok((await emit(b, 'game:action', { type: 'guess', payload: { equation: '11+36=47' } })).ok);
   await until(() => a.last.state.turn === 0);

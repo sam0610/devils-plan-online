@@ -252,7 +252,7 @@
     if (key === 'back') draft = draft.slice(0, -1);
     else if (key === 'clear') draft = '';
     else if (key === 'enter') {
-      const v = Core.validate(draft);
+      const v = room.state.phase === 'setup' ? Core.validate(draft) : Core.validateGuess(draft);
       if (!v.ok) { eqError = v.error; render(); return; }
       action(room.state.phase === 'setup' ? 'secret' : 'guess', { equation: draft });
       return;

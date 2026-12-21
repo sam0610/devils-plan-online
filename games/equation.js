@@ -73,7 +73,7 @@ function handle(state, seat, type, payload, now) {
     if (state.phase !== 'play') return { error: '而家唔係估算式階段' };
     if (state.turn !== seat) return { error: '未輪到你' };
     const eq = String(payload && payload.equation || '');
-    const v = Core.validate(eq);
+    const v = Core.validateGuess(eq); // 估嘅唔使係成立嘅算式
     if (!v.ok) return { error: v.error };
     state.guesses[seat].push({ eq, fb: Core.score(state.secrets[1 - seat], eq) });
     afterGuess(state, seat, now);

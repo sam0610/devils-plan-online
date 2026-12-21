@@ -108,6 +108,13 @@
     }
   }
 
+  // 估嘅算式唔使成立：只要啱啱好 8 格、全部係可用符號就得
+  function validateGuess(eq) {
+    if (typeof eq !== 'string' || eq.length !== LENGTH) return { ok: false, error: '要啱啱好 ' + LENGTH + ' 格' };
+    for (const c of eq) if (!SYMBOLS.includes(c)) return { ok: false, error: '有唔接受嘅符號：' + c };
+    return { ok: true };
+  }
+
   // 紅綠燈判定：green = 啱字啱位；yellow = 有呢個字但位置唔啱；red = 冇（或已用晒）
   function score(secret, guess) {
     const res = new Array(LENGTH).fill('red');
@@ -127,5 +134,5 @@
 
   function display(eq) { return [...eq].map(c => DISPLAY[c] || c).join(''); }
 
-  return { LENGTH, MAX_GUESSES, MAX_EXPONENT, SYMBOLS, DISPLAY, validate, score, display };
+  return { LENGTH, MAX_GUESSES, MAX_EXPONENT, SYMBOLS, DISPLAY, validate, validateGuess, score, display };
 });
