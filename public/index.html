@@ -9,12 +9,25 @@
 <body>
   <header class="topbar">
     <div class="brand">魔鬼的計謀 <span>線上對戰</span></div>
-    <div id="roomBadge" class="room-badge" hidden></div>
+    <div class="row" style="gap:8px">
+      <button id="lobbyBtn" class="btn small-btn" hidden>← 大廳</button>
+      <div id="roomBadge" class="room-badge" hidden></div>
+    </div>
   </header>
 
   <main id="app">
     <!-- 大廳 -->
     <section id="lobby" class="view">
+      <div id="backBanner" class="card back-banner" hidden>
+        <div>
+          <div id="backTitle" class="back-title"></div>
+          <div id="backSub" class="muted small"></div>
+        </div>
+        <div class="row" style="gap:8px">
+          <button id="backBtn" class="btn primary">返回房間</button>
+          <button id="backLeaveBtn" class="btn ghost">離開</button>
+        </div>
+      </div>
       <div class="card">
         <label class="field">
           <span>你嘅名</span>

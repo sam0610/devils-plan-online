@@ -123,7 +123,19 @@ function startRound(room) {
   afterChange(room);
 }
 
+function detach(socket) {
+  const prev = rooms.get(socket.data.code);
+  if (prev) {
+    const pp = prev.players[socket.data.seat];
+    if (pp && pp.socketId === socket.id) pp.socketId = null;
+    socket.leave(prev.code);
+    broadcast(prev);
+  }
+  socket.data.code = null;
+}
+
 function attach(socket, room, seat) {
+  if (socket.data.code && socket.data.code !== room.code) detach(socket); // 由舊房轉去新房
   const p = room.players[seat];
   if (p.socketId && p.socketId !== socket.id) {
     const old = io.sockets.sockets.get(p.socketId);

@@ -56,7 +56,15 @@
   setOpponent(opponent);
   $$('.seg').forEach(b => b.addEventListener('click', () => setOpponent(b.dataset.opponent)));
 
+  let inLobby = false;   // 喺房入面但暫時返咗大廳
+
+  function confirmSwitch() {
+    return !room || !room.state || room.state.phase === 'over' || confirm(`房間 ${room.code} 嘅對局仲未完，開新房會離開佢，確定？`);
+  }
+
   function createRoom(game) {
+    if (!confirmSwitch()) return;
+    inLobby = false;
     socket.emit('room:create', { game, name: myName(), playerId, opponent }, res => {
       if (res.error) return toast(res.error);
       store.set('dp_room', res.code);
@@ -65,12 +73,14 @@
   function joinRoom(code, silent) {
     code = String(code || '').trim().toUpperCase();
     if (code.length !== 4) { if (!silent) toast('請輸入 4 位房間碼'); return; }
+    if (!silent && room && room.code !== code && !confirmSwitch()) return;
     socket.emit('room:join', { code, name: myName(), playerId }, res => {
       if (res.error) {
-        store.del('dp_room');
+        if (store.get('dp_room') === code) store.del('dp_room');
         if (!silent) toast(res.error);
         return;
       }
+      inLobby = false;
       store.set('dp_room', res.code);
     });
   }
@@ -78,6 +88,9 @@
     socket.emit('room:leave');
     store.del('dp_room');
     room = null;
+    inLobby = false;
+    $('#lobbyBtn').hidden = true;
+    $('#backBanner').hidden = true;
     history.replaceState(null, '', location.pathname);
     $('#roomBadge').hidden = true;
     show('#lobby');
@@ -104,7 +117,30 @@
     else if (fromUrl) $('#codeInput').value = fromUrl.toUpperCase();
   });
   socket.on('disconnect', () => { if (room) toast('連線中斷，嘗試重新連接…'); });
-  socket.on('room:kicked', msg => { toast(msg); room = null; show('#lobby'); });
+  socket.on('room:kicked', msg => { toast(msg); room = null; inLobby = false; render(); });
+
+  // 返大廳／返回房間
+  $('#lobbyBtn').addEventListener('click', () => { inLobby = true; render(); });
+  $('#backBtn').addEventListener('click', () => { inLobby = false; render(); window.scrollTo(0, 0); });
+  $('#backLeaveBtn').addEventListener('click', () => {
+    if (!room || !room.state || room.state.phase === 'over' || confirm('對局仲未完，確定離開房間？')) leaveRoom();
+  });
+
+  // 而家係咪等緊我出手
+  function myMove() {
+    const st = room && room.state;
+    if (!st) return '等緊對手加入';
+    const you = room.you;
+    if (st.phase === 'over') return '今局完結';
+    if (room.game === 'equation') {
+      if (st.phase === 'setup') return st.mySecret ? '等對手設定算式' : '輪到你設定算式';
+      return st.turn === you ? '輪到你估' : '對手估緊';
+    }
+    if (st.phase === 'place') return st.turn === you ? '輪到你放標記' : '對手放緊標記';
+    if (st.phase === 'prove') return st.prover === you ? '對手宣告無法連線，輪到你證明！' : '等對手證明';
+    if (st.phase === 'choose') return st.chooser === you ? '輪到你揀先後攻' : '等對手揀先後攻';
+    return '';
+  }
   socket.on('room:state', st => {
     const prevRound = room && room.round;
     clockOffset = st.serverNow - Date.now();
@@ -138,9 +174,23 @@
 
   // ---------- 主渲染 ----------
   function render() {
-    if (!room) { show('#lobby'); return; }
+    $('#lobbyBtn').hidden = !room || inLobby;
+    if (!room || inLobby) {
+      show('#lobby');
+      $('#roomBadge').hidden = true;
+      const banner = $('#backBanner');
+      banner.hidden = !room;
+      if (room) {
+        const msg = myMove();
+        banner.classList.toggle('mine', /輪到你/.test(msg));
+        $('#backTitle').textContent = `房間 ${room.code} · ${room.gameName}`;
+        $('#backSub').textContent = msg;
+      }
+      return;
+    }
+    $('#backBanner').hidden = true;
     $('#roomBadge').hidden = false;
-    $('#roomBadge').textContent = `${room.gameName} · ${room.code}`;
+    $('#roomBadge').innerHTML = `<span class="rb-game">${esc(room.gameName)} · </span>${esc(room.code)}`;
     if (!room.state) {
       show('#waiting');
       $('#waitCode').textContent = room.code;

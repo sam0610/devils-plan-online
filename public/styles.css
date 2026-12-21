@@ -40,6 +40,12 @@ input { font: inherit; }
 }
 .brand { font-weight: 800; letter-spacing: .04em; }
 .brand span { color: var(--accent); font-weight: 600; margin-left: 4px; }
+.small-btn { padding: 5px 10px; font-size: 13px; white-space: nowrap; }
+.brand, .room-badge { white-space: nowrap; }
+@media (max-width: 480px) { .brand span { display: none; } .room-badge .rb-game { display: none; } }
+.back-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-color: var(--accent); }
+.back-title { font-weight: 700; }
+.back-banner.mine .back-sub-hl, .back-banner.mine #backSub { color: var(--light-yellow); font-weight: 600; }
 .room-badge { font-family: var(--mono); background: var(--surface-2); padding: 4px 10px; border-radius: 999px; font-size: 14px; }
 
 main { max-width: 760px; margin: 0 auto; padding: 18px 16px 48px; }
