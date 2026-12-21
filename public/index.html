@@ -52,6 +52,16 @@
           <div class="game-name">顏色連線</div>
           <div class="game-desc">輪流放標記，要保證同色可以連線；覺得對手放到連唔通就宣告「無法連線」。</div>
         </button>
+        <div class="game-card wg-card">
+          <div class="game-icon wg-icon"><i class="sq"></i><i class="ci"></i><i class="wl"></i></div>
+          <div class="game-name">牆壁圍棋 II</div>
+          <div class="game-desc">方棋直行、圓棋轉彎，行完起牆圍地，圍到最多格嘅贏。</div>
+          <div class="wg-count">
+            <button class="btn small-btn" data-game="wallgo" data-players="2">2 人</button>
+            <button class="btn small-btn" data-game="wallgo" data-players="3">3 人</button>
+            <button class="btn small-btn" data-game="wallgo" data-players="4">4 人</button>
+          </div>
+        </div>
       </div>
 
       <h2 class="section-title">加入房間</h2>
@@ -81,6 +91,16 @@
           <li>證明成功，證明者得 1 分；失敗、放棄或者超時，宣告者得 1 分。</li>
           <li>最多 5 回合，先得 3 分贏。</li>
         </ul>
+        <h3>牆壁圍棋 II</h3>
+        <ul>
+          <li>7×7 棋盤。兩人局每人兩方兩圓，擺棋次序 1→2→2→1→1→2→2→1；三、四人局每人一方一圓，次序正序再逆序。</li>
+          <li>方棋：沿直線上下左右行一或兩格。圓棋：先上下左右行一格，之後可以轉左或轉右再行一格。</li>
+          <li>唔可以停喺有棋嘅格，唔可以穿過棋子或者牆。所有棋都行唔到嘅話，可以唔行，直接喺棋子旁邊起牆。</li>
+          <li>行完一定要喺棋子所在格嘅其中一邊起一幅自己顏色嘅牆（已經有牆嘅邊同棋盤外圍唔起得）。</li>
+          <li>三人或以上：每人有一次破牆道具，行棋時可以推倒一幅擋住去路嘅牆行過去。</li>
+          <li>直到每位玩家嘅棋子都被牆圍喺各自領地內就完局。領地內格數加總排名；同分比最大一塊領地。</li>
+          <li>冇時限。已經被完全圍住嘅玩家會自動跳過。</li>
+        </ul>
       </details>
     </section>
 
@@ -94,7 +114,7 @@
           <button id="copyLinkBtn" class="btn">複製邀請連結</button>
           <button class="btn ghost leaveBtn">離開</button>
         </div>
-        <p class="muted small">等緊對手加入…</p>
+        <p class="muted small" id="waitCount">等緊對手加入…</p>
       </div>
     </section>
 
@@ -123,6 +143,7 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/shared/equation-core.js"></script>
+  <script src="/shared/wallgo-core.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -24,6 +24,8 @@
   --k0: #e5484d; --k1: #f76b15; --k2: #e2b400; --k3: #30a46c; --k4: #0090ff; --k5: #8e4ec6; --k6: #d6409f;
   --k7: #12a594; --k8: #a0734f; --k9: #7cb518; --k10: #3e63dd; --k11: #c9ccd4; --k12: #5f6470; --k13: #00b7d0;
   --p0: #4cc2ff; --p1: #ff8a65;
+  /* 牆壁圍棋玩家顏色 */
+  --wg0: #4c8dff; --wg1: #ff6a3d; --wg2: #f2c200; --wg3: #2fb36d;
 }
 
 * { box-sizing: border-box; }
@@ -195,6 +197,36 @@ input:focus { border-color: var(--accent); }
 .chip-sub { font-size: 10px; color: var(--muted); white-space: nowrap; }
 .btn.danger { background: transparent; border-color: var(--light-red); color: var(--light-red); }
 .cl-history { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); line-height: 1.7; }
+
+.wg-card { cursor: default; }
+.wg-card:hover { transform: none; }
+.wg-count { display: flex; gap: 8px; margin-top: 4px; }
+.wg-count .btn { flex: 1; }
+.wg-count .btn:hover { border-color: var(--accent); }
+.game-icon.wg-icon { align-items: center; }
+.wg-icon .sq { width: 18px; height: 18px; background: var(--wg0); border-radius: 3px; }
+.wg-icon .ci { width: 20px; height: 20px; background: var(--wg1); border-radius: 50%; }
+.wg-icon .wl { width: 5px; height: 22px; background: var(--wg2); border-radius: 2px; }
+.scorebar.multi { display: flex; flex-wrap: wrap; gap: 8px 14px; justify-content: center; }
+.scorebar.multi .player { flex: 0 0 auto; }
+.scorebar.multi .wins { font-family: var(--mono); font-weight: 800; margin-left: 4px; }
+.wg-wrap { display: flex; flex-direction: column; gap: 12px; }
+.wg-board { width: 100%; max-width: 520px; margin: 0 auto; display: block; touch-action: manipulation; user-select: none; }
+.wg-board [data-cell], .wg-board [data-piece], .wg-board [data-side] { cursor: pointer; }
+.wg-slot { stroke: var(--text); stroke-opacity: .35; }
+.wg-slot:hover { stroke-opacity: .9; }
+.wg-players { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.wg-p { display: flex; align-items: center; gap: 8px; background: var(--surface-2); border-radius: var(--radius-sm); padding: 8px 10px; border: 2px solid transparent; }
+.wg-p.turn { border-color: var(--text); }
+.wg-p .sw { width: 14px; height: 14px; border-radius: 4px; flex: none; }
+.wg-p .nm { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wg-p .meta { font-size: 12px; color: var(--muted); }
+.wg-kinds { display: flex; gap: 8px; justify-content: center; }
+.wg-kinds .btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.wg-help { text-align: center; line-height: 1.5; }
+.wg-rank { list-style: none; margin: 6px 0 0; padding: 0; text-align: left; }
+.wg-rank li { display: flex; gap: 10px; align-items: center; padding: 4px 0; }
+.wg-rank .sw { width: 12px; height: 12px; border-radius: 3px; }
 
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);

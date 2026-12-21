@@ -8,12 +8,15 @@ const { Server } = require('socket.io');
 const GAMES = {
   equation: require('./games/equation'),
   colorlink: require('./games/colorlink'),
+  wallgo: require('./games/wallgo'),
 };
 const BOTS = {
   equation: require('./games/equation-bot'),
   colorlink: require('./games/colorlink-bot'),
+  wallgo: require('./games/wallgo-bot'),
 };
 const BOT_LEVELS = { easy: '簡單', hard: '困難' };
+const BOT_DELAY = process.env.BOT_DELAY ? Number(process.env.BOT_DELAY) : -1; // 測試用：電腦出手前嘅停頓（毫秒）
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
@@ -46,7 +49,8 @@ function roomView(room, seat) {
     gameName: game.name,
     you: seat,
     players: room.players.map(p => ({ name: p.name, connected: !!(p.bot || p.socketId), bot: !!p.bot })),
-    vsBot: !!room.bot,
+    vsBot: room.bots.length > 0,
+    size: room.size,
     score: room.score,
     round: room.round,
     rematch: room.rematch,
@@ -78,8 +82,8 @@ function afterChange(room) {
   if (room.state && game.isOver(room.state) && !room.state._scored) {
     room.state._scored = true;
     const w = game.winner(room.state);
-    if (w === 0 || w === 1) room.score[w]++;
-    if (room.bot) room.rematch[room.bot.seat] = true; // 電腦永遠願意再嚟
+    if (Number.isInteger(w) && w >= 0 && w < room.size) room.score[w]++;
+    for (const b of room.bots) room.rematch[b.seat] = true; // 電腦永遠願意再嚟
   }
   room.lastActive = Date.now();
   schedule(room);
@@ -91,16 +95,20 @@ function afterChange(room) {
 function scheduleBot(room) {
   clearTimeout(room.botTimer);
   room.botTimer = null;
-  if (!room.bot || !room.state) return;
-  const game = GAMES[room.game], bot = BOTS[room.game], seat = room.bot.seat;
+  if (!room.bots.length || !room.state) return;
+  const game = GAMES[room.game], bot = BOTS[room.game];
   const st = room.state;
-  if (game.isOver(st) || !bot.needsAction(st, seat)) return;
+  if (game.isOver(st)) return;
+  const who = room.bots.find(b => bot.needsAction(st, b.seat));
+  if (!who) return;
+  const seat = who.seat;
   room.botTimer = setTimeout(() => {
     room.botTimer = null;
     if (!rooms.has(room.code) || room.state !== st || !bot.needsAction(st, seat)) return;
     let result;
     try {
-      const a = bot.act(st, seat, room.bot.difficulty, room.botMem);
+      room.botMem[seat] = room.botMem[seat] || {};
+      const a = bot.act(st, seat, who.difficulty, room.botMem[seat]);
       result = game.handle(st, seat, a.type, a.payload, Date.now());
       if (result.error) console.error('[bot]', room.game, a.type, result.error);
     } catch (e) {
@@ -112,14 +120,14 @@ function scheduleBot(room) {
       if (f) game.handle(st, seat, f.type, f.payload, Date.now());
     }
     afterChange(room);
-  }, 900 + Math.random() * 1300);
+  }, BOT_DELAY >= 0 ? BOT_DELAY : 900 + Math.random() * 1300);
 }
 
 function startRound(room) {
   room.round++;
-  room.rematch = [false, false];
+  room.rematch = new Array(room.size).fill(false);
   room.botMem = {};
-  room.state = GAMES[room.game].create(room.round % 2 === 1 ? 0 : 1); // 每局輪流先手
+  room.state = GAMES[room.game].create((room.round - 1) % room.size, room.size); // 每局輪流先手
   afterChange(room);
 }
 
@@ -153,19 +161,25 @@ io.on('connection', socket => {
     const playerId = cleanId(msg && msg.playerId);
     if (!GAMES[game]) return reply(ack, { error: '未知遊戲' });
     if (!playerId) return reply(ack, { error: '玩家識別碼唔啱，請重新載入頁面' });
+    const G = GAMES[game];
+    const size = Math.min(G.maxPlayers || 2, Math.max(G.minPlayers || 2, Number(msg.players) || 2));
     const room = {
-      code: newCode(), game,
+      code: newCode(), game, size,
       players: [{ id: playerId, name: cleanName(msg.name), socketId: null }],
-      state: null, score: [0, 0], round: 0, rematch: [false, false],
-      timer: null, lastActive: Date.now(), bot: null, botMem: {}, botTimer: null,
+      state: null, score: new Array(size).fill(0), round: 0, rematch: new Array(size).fill(false),
+      timer: null, lastActive: Date.now(), bots: [], botMem: {}, botTimer: null,
     };
     rooms.set(room.code, room);
     attach(socket, room, 0);
     reply(ack, { ok: true, code: room.code });
     const level = msg.opponent;
     if (BOT_LEVELS[level]) {
-      room.bot = { seat: 1, difficulty: level };
-      room.players.push({ id: 'bot', name: `電腦（${BOT_LEVELS[level]}）`, socketId: null, bot: true });
+      // 其餘座位全部由電腦補上
+      for (let seat = 1; seat < size; seat++) {
+        room.bots.push({ seat, difficulty: level });
+        const label = size > 2 ? `電腦${seat}（${BOT_LEVELS[level]}）` : `電腦（${BOT_LEVELS[level]}）`;
+        room.players.push({ id: 'bot' + seat, name: label, socketId: null, bot: true });
+      }
       startRound(room);
     } else {
       broadcast(room);
@@ -180,13 +194,13 @@ io.on('connection', socket => {
     if (!playerId) return reply(ack, { error: '玩家識別碼唔啱，請重新載入頁面' });
     let seat = room.players.findIndex(p => p.id === playerId);
     if (seat === -1) {
-      if (room.players.length >= 2) return reply(ack, { error: '房間已經滿人' });
+      if (room.players.length >= room.size) return reply(ack, { error: '房間已經滿人' });
       room.players.push({ id: playerId, name: cleanName(msg.name), socketId: null });
       seat = room.players.length - 1;
     }
     attach(socket, room, seat);
     reply(ack, { ok: true, code: room.code });
-    if (room.players.length === 2 && !room.state) startRound(room);
+    if (room.players.length === room.size && !room.state) startRound(room);
     else afterChange(room);
   });
 
@@ -205,7 +219,7 @@ io.on('connection', socket => {
     if (!room || !room.state || !GAMES[room.game].isOver(room.state)) return reply(ack, { error: '而家唔可以再嚟一局' });
     room.rematch[socket.data.seat] = true;
     reply(ack, { ok: true });
-    if (room.rematch[0] && room.rematch[1]) startRound(room);
+    if (room.rematch.every(Boolean)) startRound(room);
     else broadcast(room);
   });
 

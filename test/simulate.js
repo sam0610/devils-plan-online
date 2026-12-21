@@ -290,14 +290,112 @@ async function botGames() {
   b.disconnect();
 }
 
+function wallgoCoreTests() {
+  const W = require('../shared/wallgo-core');
+  // 擺棋次序
+  assert.deepStrictEqual(W.placeOrder(2, 0), [0, 1, 1, 0, 0, 1, 1, 0]);
+  assert.deepStrictEqual(W.placeOrder(3, 0), [0, 1, 2, 2, 1, 0]);
+  const st = W.newState(3, 0);
+  // 擺棋：0 號方棋喺 (3,3)=24、圓棋喺 0；其他人擺遠啲
+  const place = (seat, cell, kind) => assert.ok(!W.applyPlace(st, seat, { cell, kind }).error, `place ${seat} ${cell}`);
+  place(0, 24, 'square'); place(1, 6, 'square'); place(2, 42, 'square');
+  assert.ok(W.applyPlace(st, 1, { cell: 5, kind: 'square' }).error, '方棋已經擺晒');
+  place(2, 48, 'round'); place(1, 13, 'round'); place(0, 0, 'round');
+  assert.strictEqual(st.phase, 'play');
+  // 方棋直行 1–2 格；圓棋行隔籬或斜角，唔可以直行兩格
+  const sq = W.legalMoves(st, 0, false).map(m => m.to).sort((a, b) => a - b);
+  assert.deepStrictEqual(sq, [10, 17, 22, 23, 25, 26, 31, 38]);
+  const rd = W.legalMoves(st, 5, false).map(m => m.to).sort((a, b) => a - b);
+  assert.deepStrictEqual(rd, [1, 7, 8]);
+  // 喺 24 右邊起牆，再試破牆
+  st.vw[3 * 6 + 3] = 2;
+  assert.ok(!W.legalMoves(st, 0, false).some(m => m.to === 25), '有牆唔行得');
+  const brk = W.legalMoves(st, 0, true).find(m => m.to === 25);
+  assert.ok(brk && brk.breakEdge, '可以破牆過去');
+  assert.ok(W.applyMove(st, 0, { piece: 0, to: 25, wall: 'up' }).error, '未確認破牆應該被拒');
+  assert.ok(!W.applyMove(st, 0, { piece: 0, to: 25, wall: 'up', useBreak: true }).error);
+  assert.strictEqual(st.vw[3 * 6 + 3], -1, '破咗嘅牆冇咗');
+  assert.strictEqual(st.breaks[0], false, '破牆道具用咗');
+  assert.strictEqual(st.hw[2 * 7 + 4], 0, '喺 25 上面起咗牆');
+  assert.strictEqual(st.turn, 1);
+  // 兩人局冇破牆
+  const s2 = W.newState(2, 0);
+  assert.deepStrictEqual(s2.breaks, [false, false]);
+  // 計分：圍一個 2×2 角落畀玩家 0
+  const s3 = W.newState(2, 0);
+  s3.pieces = [{ id: 0, owner: 0, kind: 'square', cell: 0 }, { id: 1, owner: 1, kind: 'square', cell: 48 }];
+  s3.hw[1 * 7 + 0] = 0; s3.hw[1 * 7 + 1] = 0; s3.vw[0 * 6 + 1] = 0; s3.vw[1 * 6 + 1] = 0;
+  const sc = W.score(s3);
+  assert.strictEqual(sc.total[0], 4);
+  assert.strictEqual(sc.total[1], 45);
+  assert.strictEqual(sc.contested, false);
+  console.log('✓ 牆壁圍棋核心測試通過');
+}
+
+async function wallgoGame() {
+  // 兩人 vs 電腦（困難）：一直揀第一個合法行法，直到完局
+  const W = require('../shared/wallgo-core');
+  const a = client();
+  await emit(a, 'room:create', { game: 'wallgo', name: 'Sam', playerId: 'player-aaaa-1111', opponent: 'hard', players: 2 });
+  await until(() => a.last && a.last.state && a.last.size === 2);
+  let guard = 0;
+  while (a.last.state.phase !== 'over' && guard++ < 200) {
+    await until(() => a.last.state.phase === 'over' || a.last.state.turn === 0, 15000);
+    const st = a.last.state;
+    if (st.phase === 'over') break;
+    const before = JSON.stringify([st.placeIdx, st.moveCount]);
+    if (st.phase === 'place') {
+      const free = [...Array(49).keys()].filter(i => !st.pieces.some(p => p.cell === i));
+      const kind = st.pieces.filter(p => p.owner === 0 && p.kind === 'square').length < 2 ? 'square' : 'round';
+      assert.ok((await emit(a, 'game:action', { type: 'place', payload: { cell: free[0], kind } })).ok);
+    } else {
+      const canMove = W.canMoveAny(st, 0);
+      let sent = false;
+      for (const p of st.pieces.filter(q => q.owner === 0)) {
+        const dests = canMove ? W.legalMoves(st, p.id, false).map(m => m.to) : [p.cell];
+        for (const to of dests) {
+          const sim = { ...st, pieces: st.pieces.map(q => ({ ...q, cell: q.id === p.id ? to : q.cell })) };
+          const sides = W.buildableSides(sim, to);
+          const r = await emit(a, 'game:action', { type: 'move', payload: { piece: p.id, to, wall: sides[0] || null } });
+          assert.ok(r.ok, r.error);
+          sent = true; break;
+        }
+        if (sent) break;
+      }
+      assert.ok(sent, '應該有行法');
+    }
+    await until(() => JSON.stringify([a.last.state.placeIdx, a.last.state.moveCount]) !== before || a.last.state.phase === 'over', 15000);
+  }
+  const st = a.last.state;
+  assert.strictEqual(st.phase, 'over');
+  console.log(`✓ 牆壁圍棋 vs 電腦（${st.result.total.join(' : ')}，${st.endReason}）`);
+  a.disconnect();
+
+  // 三人房：真人要等齊三個先開始
+  const p1 = client(), p2 = client(), p3 = client();
+  const r = await emit(p1, 'room:create', { game: 'wallgo', name: 'A', playerId: 'player-aaaa-1111', players: 3 });
+  await emit(p2, 'room:join', { code: r.code, name: 'B', playerId: 'player-bbbb-2222' });
+  await wait(200);
+  assert.strictEqual(p1.last.state, null, '未夠人唔應該開始');
+  await emit(p3, 'room:join', { code: r.code, name: 'C', playerId: 'player-cccc-3333' });
+  await until(() => p1.last.state && p1.last.state.n === 3);
+  assert.deepStrictEqual(p1.last.state.breaks, [true, true, true]);
+  const p4 = client();
+  assert.ok((await emit(p4, 'room:join', { code: r.code, name: 'D', playerId: 'player-dddd-4444' })).error, '滿人');
+  [p1, p2, p3, p4].forEach(x => x.disconnect());
+  console.log('✓ 牆壁圍棋三人房測試通過');
+}
+
 (async () => {
   coreTests();
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT }, stdio: 'inherit' });
+  wallgoCoreTests();
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env: { ...process.env, PORT, BOT_DELAY: '30' }, stdio: 'inherit' });
   try {
     await wait(800);
     await equationGame();
     await colorLinkGame();
     await botGames();
+    await wallgoGame();
     console.log('全部測試通過');
   } catch (e) {
     console.error('✗ 測試失敗：', e);

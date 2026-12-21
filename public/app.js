@@ -62,10 +62,10 @@
     return !room || !room.state || room.state.phase === 'over' || confirm(`房間 ${room.code} 嘅對局仲未完，開新房會離開佢，確定？`);
   }
 
-  function createRoom(game) {
+  function createRoom(game, players) {
     if (!confirmSwitch()) return;
     inLobby = false;
-    socket.emit('room:create', { game, name: myName(), playerId, opponent }, res => {
+    socket.emit('room:create', { game, name: myName(), playerId, opponent, players }, res => {
       if (res.error) return toast(res.error);
       store.set('dp_room', res.code);
     });
@@ -136,6 +136,10 @@
       if (st.phase === 'setup') return st.mySecret ? '等對手設定算式' : '輪到你設定算式';
       return st.turn === you ? '輪到你估' : '對手估緊';
     }
+    if (room.game === 'wallgo') {
+      if (st.phase === 'place') return st.turn === you ? '輪到你擺棋' : '等其他人擺棋';
+      return st.turn === you ? '輪到你行棋' : '其他人行緊';
+    }
     if (st.phase === 'place') return st.turn === you ? '輪到你放標記' : '對手放緊標記';
     if (st.phase === 'prove') return st.prover === you ? '對手宣告無法連線，輪到你證明！' : '等對手證明';
     if (st.phase === 'choose') return st.chooser === you ? '輪到你揀先後攻' : '等對手揀先後攻';
@@ -150,7 +154,7 @@
   });
 
   // ---------- 大廳事件 ----------
-  $$('.game-card').forEach(b => b.addEventListener('click', () => createRoom(b.dataset.game)));
+  $$('[data-game]').forEach(b => b.addEventListener('click', () => createRoom(b.dataset.game, Number(b.dataset.players) || 2)));
   $('#joinBtn').addEventListener('click', () => joinRoom($('#codeInput').value));
   $('#codeInput').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(e.target.value); });
   $$('.leaveBtn').forEach(b => b.addEventListener('click', leaveRoom));
@@ -194,29 +198,41 @@
     if (!room.state) {
       show('#waiting');
       $('#waitCode').textContent = room.code;
-      $('#waitGame').textContent = room.gameName;
+      $('#waitGame').textContent = room.gameName + (room.size > 2 ? `（${room.size} 人）` : '');
+      $('#waitCount').textContent = `等緊玩家加入…（${room.players.length}/${room.size}）`;
       return;
     }
     show('#game');
     renderScorebar();
     if (room.game === 'equation') renderEquation();
+    else if (room.game === 'wallgo') renderWallGo();
     else renderColorLink();
     renderEnd();
   }
 
   function renderScorebar() {
     const you = room.you;
-    const mark = seat => room.game === 'colorlink'
-      ? `<span class="dot" style="background:var(--p${seat});${seat === 1 ? 'border-radius:2px' : ''}"></span>` : '';
-    [0, 1].forEach(seat => {
+    const bar = $('.scorebar');
+    const tagOf = (p, seat) => seat === you ? '你' : (p.bot ? '電腦' : (p.connected ? '對手' : '對手（離線）'));
+    if (room.size > 2) {
+      bar.classList.add('multi');
+      bar.innerHTML = room.players.map((p, seat) => `
+        <div class="player${p.connected ? '' : ' offline'}">
+          <span class="dot" style="background:var(--wg${seat})"></span>
+          <div><div class="name">${esc(p.name)}<span class="wins">${room.score[seat]}</span></div><div class="tag">${tagOf(p, seat)}</div></div>
+        </div>`).join('');
+      return;
+    }
+    bar.classList.remove('multi');
+    const color = seat => room.game === 'colorlink' ? `var(--p${seat})` : room.game === 'wallgo' ? `var(--wg${seat})` : '';
+    const mark = seat => color(seat)
+      ? `<span class="dot" style="background:${color(seat)};${room.game === 'colorlink' && seat === 1 ? 'border-radius:2px' : ''}"></span>` : '';
+    const block = seat => {
       const p = room.players[seat] || { name: '—', connected: false };
-      const el = $('#p' + seat);
-      el.className = 'player' + (seat === 1 ? ' right' : '') + (p.connected ? '' : ' offline');
-      const tag = seat === you ? '你' : (p.bot ? '電腦' : (p.connected ? '對手' : '對手（離線）'));
-      const inner = `<div><div class="name">${esc(p.name)}</div><div class="tag">${tag}</div></div>`;
-      el.innerHTML = seat === 1 ? inner + mark(seat) : mark(seat) + inner;
-    });
-    $('#series').textContent = `${room.score[0]} : ${room.score[1]}`;
+      const inner = `<div><div class="name">${esc(p.name)}</div><div class="tag">${tagOf(p, seat)}</div></div>`;
+      return `<div class="player${seat === 1 ? ' right' : ''}${p.connected ? '' : ' offline'}">${seat === 1 ? inner + mark(seat) : mark(seat) + inner}</div>`;
+    };
+    bar.innerHTML = block(0) + `<div class="series">${room.score[0]} : ${room.score[1]}</div>` + block(1);
   }
 
   function setStatus(text, mine, withTimer) {
@@ -231,7 +247,8 @@
     $('#endPanel').hidden = !over;
     if (!over) return;
     const you = room.you;
-    $('#endTitle').textContent = st.winner === null ? '打和' : (st.winner === you ? '🏆 你贏咗！' : '你輸咗');
+    $('#endTitle').textContent = st.winner === null ? '打和' : (st.winner === you ? '🏆 你贏咗！' :
+      (room.size > 2 ? `${(room.players[st.winner] || {}).name} 贏咗` : '你輸咗'));
     $('#endReason').textContent = st.endReason || '';
     let extra = '';
     if (room.game === 'equation') {
@@ -241,9 +258,14 @@
       extra = '<ul class="cl-history">' + st.history.map(h =>
         `<li>第 ${h.round} 回合：${esc((room.players[h.winner] || {}).name || '')} 得分 · ${esc(h.reason)}</li>`).join('') + '</ul>';
     }
+    if (room.game === 'wallgo' && st.result) {
+      extra = '<ol class="wg-rank">' + st.result.ranking.map((seat, k) =>
+        `<li><b>${k + 1}.</b><span class="sw" style="background:var(--wg${seat})"></span>${esc(room.players[seat].name)}` +
+        `<span class="muted">${st.result.total[seat]} 格（最大一塊 ${st.result.biggest[seat]}）</span></li>`).join('') + '</ol>';
+    }
     $('#endExtra').innerHTML = extra;
     const voted = room.rematch[you];
-    const oppVoted = room.rematch[1 - you];
+    const oppVoted = room.rematch.some((v, i) => i !== you && v && !(room.players[i] || {}).bot);
     $('#rematchBtn').disabled = voted;
     $('#rematchBtn').textContent = voted ? '等對手確認…' : (oppVoted && !room.vsBot ? '對手想再嚟，接受' : '再嚟一局');
     setStatus('今局完結', false, false);
@@ -358,6 +380,7 @@
     const k = e.target.closest('[data-key]');
     if (k) return eqInput(k.dataset.key);
     if (room && room.game === 'colorlink') clClick(e);
+    if (room && room.game === 'wallgo') wgClick(e);
   });
 
   document.addEventListener('keydown', e => {
@@ -649,4 +672,203 @@
   });
   window.addEventListener('pointerup', () => { cl.drag = null; });
   window.addEventListener('pointercancel', () => { cl.drag = null; });
+  // ---------- 牆壁圍棋 II ----------
+  const WG = window.WallGoCore;
+  const wg = { key: '', kind: null, sel: null, dest: null, brk: null };
+  const WGC = 50, WGM = 12;                       // 每格大小、邊距（SVG 單位）
+  const wgXY = i => [WGM + (i % 7) * WGC, WGM + Math.floor(i / 7) * WGC];
+
+  function wgReset(st) {
+    const key = [room.round, st.phase, st.turn, st.moveCount, st.placeIdx].join('|');
+    if (key === wg.key) return;
+    wg.key = key; wg.sel = null; wg.dest = null; wg.brk = null;
+    if (st.phase === 'place') {
+      const left = wgLeft(st, room.you);
+      if (!wg.kind || !left[wg.kind]) wg.kind = left.square ? 'square' : (left.round ? 'round' : null);
+    }
+  }
+  function wgLeft(st, seat) {
+    const per = WG.piecesPerPlayer(st.n);
+    const has = k => st.pieces.filter(p => p.owner === seat && p.kind === k).length;
+    return { square: per.square - has('square'), round: per.round - has('round') };
+  }
+  const wgMyTurn = st => st.phase !== 'over' && st.turn === room.you;
+  const wgAllowBreak = st => st.n >= 3 && st.breaks[room.you];
+
+  // 模擬：棋子行到目的地、破咗嘅牆拆走
+  function wgSim(st) {
+    const sim = { ...st, pieces: st.pieces.map(p => ({ ...p })), hw: st.hw.slice(), vw: st.vw.slice() };
+    if (wg.sel !== null && wg.dest !== null) {
+      sim.pieces.find(p => p.id === wg.sel).cell = wg.dest;
+      if (wg.brk) { if (wg.brk.kind === 'h') sim.hw[wg.brk.idx] = -1; else sim.vw[wg.brk.idx] = -1; }
+    }
+    return sim;
+  }
+
+  function wgWallLine(kind, idx, owner, extra = '') {
+    let x1, y1, x2, y2;
+    if (kind === 'h') { const r = Math.floor(idx / 7), c = idx % 7; x1 = WGM + c * WGC; x2 = x1 + WGC; y1 = y2 = WGM + (r + 1) * WGC; }
+    else { const r = Math.floor(idx / 6), c = idx % 6; y1 = WGM + r * WGC; y2 = y1 + WGC; x1 = x2 = WGM + (c + 1) * WGC; }
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--wg${owner})" stroke-width="7" stroke-linecap="round" ${extra}/>`;
+  }
+  function wgSideLine(cell, side, attrs) {
+    const [x, y] = wgXY(cell);
+    const L = { up: [x, y, x + WGC, y], down: [x, y + WGC, x + WGC, y + WGC], left: [x, y, x, y + WGC], right: [x + WGC, y, x + WGC, y + WGC] }[side];
+    return `<line x1="${L[0]}" y1="${L[1]}" x2="${L[2]}" y2="${L[3]}" ${attrs}/>`;
+  }
+
+  function wgBoard(st) {
+    const mine = wgMyTurn(st);
+    const sim = wgSim(st);
+    const W = WGM * 2 + WGC * 7;
+    let h = `<svg class="wg-board" id="wgBoard" viewBox="0 0 ${W} ${W}" xmlns="http://www.w3.org/2000/svg">`;
+    h += `<rect x="0" y="0" width="${W}" height="${W}" rx="10" fill="#8a5a2b"/>`;
+    // 目的地
+    let dests = [];
+    if (mine && st.phase === 'play' && wg.sel !== null && wg.dest === null) dests = WG.legalMoves(st, wg.sel, wgAllowBreak(st));
+    for (let i = 0; i < 49; i++) {
+      const [x, y] = wgXY(i);
+      const t = st.territory[i];
+      const fill = t >= 0 ? `color-mix(in srgb, var(--wg${t}) 45%, #f3d9a8)` : '#f3d9a8';
+      const d = dests.find(m => m.to === i);
+      let extra = '';
+      if (d && !d.breakEdge) extra = `<rect x="${x + 4}" y="${y + 4}" width="${WGC - 8}" height="${WGC - 8}" rx="6" fill="var(--accent)" fill-opacity=".28"/>`;
+      if (d && d.breakEdge) extra = `<rect x="${x + 5}" y="${y + 5}" width="${WGC - 10}" height="${WGC - 10}" rx="6" fill="none" stroke="var(--light-red)" stroke-width="2.5" stroke-dasharray="5 4"/>`;
+      const lm = st.lastMove && st.lastMove.to === i && !(wg.sel !== null)
+        ? `<rect x="${x + 2}" y="${y + 2}" width="${WGC - 4}" height="${WGC - 4}" rx="4" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="2"/>` : '';
+      h += `<rect data-cell="${i}" x="${x}" y="${y}" width="${WGC}" height="${WGC}" fill="${fill}" stroke="#b08454" stroke-width="1"/>${extra}${lm}`;
+    }
+    // 牆（拆緊嗰幅唔畫）
+    st.hw.forEach((o, idx) => { if (o >= 0 && !(wg.brk && wg.brk.kind === 'h' && wg.brk.idx === idx)) h += wgWallLine('h', idx, o); });
+    st.vw.forEach((o, idx) => { if (o >= 0 && !(wg.brk && wg.brk.kind === 'v' && wg.brk.idx === idx)) h += wgWallLine('v', idx, o); });
+    h += `<rect x="${WGM}" y="${WGM}" width="${WGC * 7}" height="${WGC * 7}" fill="none" stroke="#5b3a17" stroke-width="5"/>`;
+    // 起牆位
+    if (mine && st.phase === 'play' && wg.sel !== null && wg.dest !== null) {
+      for (const side of WG.buildableSides(sim, wg.dest)) {
+        h += wgSideLine(wg.dest, side, `stroke="var(--wg${room.you})" stroke-opacity=".45" stroke-width="9" stroke-linecap="round" stroke-dasharray="6 5"`);
+        h += wgSideLine(wg.dest, side, `data-side="${side}" class="wg-slot" stroke-width="22" stroke-opacity="0" stroke="#000"`);
+      }
+    }
+    // 棋子
+    for (const p of sim.pieces) {
+      const [x, y] = wgXY(p.cell);
+      const cx = x + WGC / 2, cy = y + WGC / 2;
+      const selected = p.id === wg.sel;
+      const stroke = selected ? '#fff' : 'rgba(0,0,0,.45)';
+      const sw = selected ? 3.5 : 1.5;
+      const click = mine && st.phase === 'play' && p.owner === room.you ? `data-piece="${p.id}"` : '';
+      if (p.kind === 'square') h += `<rect ${click} x="${cx - 14}" y="${cy - 14}" width="28" height="28" rx="4" fill="var(--wg${p.owner})" stroke="${stroke}" stroke-width="${sw}"/>`;
+      else h += `<circle ${click} cx="${cx}" cy="${cy}" r="15" fill="var(--wg${p.owner})" stroke="${stroke}" stroke-width="${sw}"/>`;
+      if (selected && wg.dest !== null && wg.dest !== st.pieces.find(q => q.id === p.id).cell) {
+        const [ox, oy] = wgXY(st.pieces.find(q => q.id === p.id).cell);
+        h += `<circle cx="${ox + WGC / 2}" cy="${oy + WGC / 2}" r="6" fill="var(--wg${p.owner})" fill-opacity=".5"/>`;
+      }
+    }
+    return h + '</svg>';
+  }
+
+  function wgPlayers(st) {
+    return '<div class="wg-players">' + room.players.map((p, seat) => {
+      const left = wgLeft(st, seat);
+      const meta = st.phase === 'place'
+        ? `未擺：方 ${left.square}・圓 ${left.round}`
+        : `${st.totals[seat]} 格` + (st.n >= 3 ? `・破牆 ${st.breaks[seat] ? '✓' : '✗'}` : '');
+      return `<div class="wg-p${st.turn === seat && st.phase !== 'over' ? ' turn' : ''}"><span class="sw" style="background:var(--wg${seat})"></span>
+        <div style="min-width:0"><div class="nm">${esc(p.name)}${seat === room.you ? '（你）' : ''}</div><div class="meta">${meta}</div></div></div>`;
+    }).join('') + '</div>';
+  }
+
+  function renderWallGo() {
+    const st = room.state;
+    wgReset(st);
+    const mine = wgMyTurn(st);
+    const who = esc((room.players[st.turn] || {}).name || '');
+    let help = '';
+    if (st.phase === 'place') {
+      setStatus(mine ? '輪到你擺棋：揀方棋或圓棋，再撳空格' : `${who} 擺緊棋…`, mine, false);
+    } else if (st.phase === 'play') {
+      if (!mine) setStatus(`${who} 行緊…`, false, false);
+      else {
+        const canMove = WG.canMoveAny(st, room.you);
+        if (wg.sel === null) {
+          setStatus(canMove ? '輪到你：揀一粒自己嘅棋' : '你嘅棋都行唔到：揀一粒棋，喺旁邊起牆', true, false);
+          if (canMove && wgAllowBreak(st)) help = '紅色虛線格要用破牆道具先去得（每人只得一次）。';
+        } else if (wg.dest === null) {
+          setStatus('揀目的地（再撳棋子取消）', true, false);
+        } else {
+          const sides = WG.buildableSides(wgSim(st), wg.dest);
+          setStatus(sides.length ? '揀一邊起牆（虛線位置）' : '呢格四邊都有牆，起唔到牆', true, false);
+        }
+      }
+    }
+    let h = '<div class="card wg-wrap">';
+    h += wgPlayers(st);
+    if (mine && st.phase === 'place') {
+      const left = wgLeft(st, room.you);
+      h += `<div class="wg-kinds">
+        <button class="btn${wg.kind === 'square' ? ' on' : ''}" data-wg="kind" data-kind="square" ${left.square ? '' : 'disabled'}>■ 方棋（${left.square}）</button>
+        <button class="btn${wg.kind === 'round' ? ' on' : ''}" data-wg="kind" data-kind="round" ${left.round ? '' : 'disabled'}>● 圓棋（${left.round}）</button></div>`;
+    }
+    if (help) h += `<div class="muted small wg-help">${help}</div>`;
+    h += wgBoard(st);
+    if (mine && st.phase === 'play' && wg.sel !== null) {
+      const sides = wg.dest !== null ? WG.buildableSides(wgSim(st), wg.dest) : [1];
+      h += '<div class="row gap">';
+      if (wg.dest !== null && !sides.length) h += '<button class="btn primary" data-wg="nowall">確定（唔起牆）</button>';
+      h += '<button class="btn ghost" data-wg="cancel">取消</button></div>';
+    }
+    h += '</div>';
+    $('#gameBody').innerHTML = h;
+  }
+
+  function wgSend(side) {
+    const st = room.state;
+    action('move', { piece: wg.sel, to: wg.dest, wall: side, useBreak: !!wg.brk });
+  }
+
+  function wgClick(e) {
+    const st = room.state;
+    if (!st || !wgMyTurn(st)) return;
+    const btn = e.target.closest('[data-wg]');
+    if (btn) {
+      const a = btn.dataset.wg;
+      if (a === 'kind') { wg.kind = btn.dataset.kind; renderWallGo(); }
+      else if (a === 'cancel') { wg.sel = null; wg.dest = null; wg.brk = null; renderWallGo(); }
+      else if (a === 'nowall') wgSend(null);
+      return;
+    }
+    const sideEl = e.target.closest('[data-side]');
+    if (sideEl) return wgSend(sideEl.dataset.side);
+
+    if (st.phase === 'place') {
+      const c = e.target.closest('[data-cell]');
+      if (!c) return;
+      const cell = Number(c.dataset.cell);
+      if (st.pieces.some(p => p.cell === cell)) return toast('呢格已經有棋');
+      if (!wg.kind) return;
+      action('place', { cell, kind: wg.kind });
+      return;
+    }
+
+    const pieceEl = e.target.closest('[data-piece]');
+    if (pieceEl) {
+      const id = Number(pieceEl.dataset.piece);
+      if (wg.sel === id && wg.dest === null) { wg.sel = null; renderWallGo(); return; }
+      wg.sel = id; wg.dest = null; wg.brk = null;
+      if (!WG.canMoveAny(st, room.you)) wg.dest = st.pieces.find(p => p.id === id).cell; // 行唔到：原地起牆
+      else if (!WG.legalMoves(st, id, wgAllowBreak(st)).length) { wg.sel = null; toast('呢粒棋行唔到，揀另一粒'); }
+      renderWallGo();
+      return;
+    }
+    const c = e.target.closest('[data-cell]');
+    if (c && wg.sel !== null && wg.dest === null) {
+      const to = Number(c.dataset.cell);
+      const mv = WG.legalMoves(st, wg.sel, wgAllowBreak(st)).find(m => m.to === to);
+      if (!mv) return;
+      if (mv.breakEdge && !confirm('要用破牆道具推倒擋路嘅牆先去得呢格。破牆道具每人只得一次，確定使用？')) return;
+      wg.dest = to;
+      wg.brk = mv.breakEdge || null;
+      renderWallGo();
+    }
+  }
 })();
