@@ -56,6 +56,11 @@
           <div class="game-icon wg-icon"><i class="sq"></i><i class="ci"></i><i class="wl"></i></div>
           <div class="game-name">牆壁圍棋 II</div>
           <div class="game-desc">方棋直行、圓棋轉彎，行完起牆圍地，圍到最多格嘅贏。</div>
+          <div class="wg-time" role="radiogroup" aria-label="每步時限">
+            <span class="muted small">每步時限</span>
+            <button class="seg-mini active" data-time="0" role="radio" aria-checked="true">無限</button>
+            <button class="seg-mini" data-time="60" role="radio" aria-checked="false">60 秒</button>
+          </div>
           <div class="wg-count">
             <button class="btn small-btn" data-game="wallgo" data-players="2">2 人</button>
             <button class="btn small-btn" data-game="wallgo" data-players="3">3 人</button>
@@ -99,7 +104,7 @@
           <li>行完一定要喺棋子所在格嘅其中一邊起一幅自己顏色嘅牆（已經有牆嘅邊同棋盤外圍唔起得）。</li>
           <li>三人或以上：每人有一次破牆道具，行棋時可以推倒一幅擋住去路嘅牆行過去。</li>
           <li>直到每位玩家嘅棋子都被牆圍喺各自領地內就完局。領地內格數加總排名；同分比最大一塊領地。</li>
-          <li>冇時限。已經被完全圍住嘅玩家會自動跳過。</li>
+          <li>開房時揀每步時限：無限或者 60 秒。超時嘅話唔會行棋，系統會喺你隨機一粒棋旁邊隨機起一幅牆（擺棋階段就隨機擺）。已經被完全圍住嘅玩家會自動跳過。</li>
         </ul>
       </details>
     </section>

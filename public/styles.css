@@ -28,7 +28,7 @@
   --wg0: #4c8dff; --wg1: #ff6a3d; --wg2: #f2c200; --wg3: #2fb36d;
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
 body { min-height: 100vh; }
 button { font: inherit; color: inherit; cursor: pointer; }
@@ -199,6 +199,9 @@ input:focus { border-color: var(--accent); }
 .cl-history { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); line-height: 1.7; }
 
 .wg-card { cursor: default; }
+.wg-time { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.seg-mini { background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.seg-mini.active { background: var(--text); color: var(--bg); border-color: var(--text); }
 .wg-card:hover { transform: none; }
 .wg-count { display: flex; gap: 8px; margin-top: 4px; }
 .wg-count .btn { flex: 1; }

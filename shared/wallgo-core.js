@@ -253,7 +253,35 @@
     return {};
   }
 
+  // 超時：擺棋階段隨機擺；行棋階段唔行，系統喺自己隨機一粒棋旁邊隨機起一幅牆
+  function applyTimeout(state) {
+    const seat = state.phase === 'place' ? state.order[state.placeIdx] : state.turn;
+    const rnd = a => a[Math.floor(Math.random() * a.length)];
+    if (state.phase === 'place') {
+      const per = piecesPerPlayer(state.n);
+      const kinds = ['square', 'round'].filter(k => state.pieces.filter(p => p.owner === seat && p.kind === k).length < per[k]);
+      const empty = [];
+      for (let i = 0; i < N; i++) if (!occupied(state, i)) empty.push(i);
+      return applyPlace(state, seat, { cell: rnd(empty), kind: rnd(kinds) });
+    }
+    if (state.phase !== 'play') return {};
+    const options = [];
+    for (const p of state.pieces.filter(q => q.owner === seat)) {
+      for (const side of buildableSides(state, p.cell)) options.push({ p, side });
+    }
+    if (options.length) {
+      const o = rnd(options);
+      const e = sideEdge(o.p.cell, o.side);
+      setWall(state, e, seat);
+      state.lastMove = { seat, piece: o.p.id, from: o.p.cell, to: o.p.cell, wall: e, broke: null, timeout: true };
+    }
+    state.moveCount++;
+    advance(state, seat);
+    return {};
+  }
+
   return {
+    applyTimeout,
     S, N, SIDES, DIRS, neighbour, edge, sideEdge, wallVal, sameEdge,
     piecesPerPlayer, placeOrder, newState, legalMoves, buildableSides,
     regions, score, sealed, canMoveAny, hasAnyAction, ranking,

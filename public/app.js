@@ -54,6 +54,18 @@
     });
   }
   setOpponent(opponent);
+  let wgTime = Number(store.get('dp_wgtime') || 0);
+  function setWgTime(v) {
+    wgTime = v;
+    store.set('dp_wgtime', String(v));
+    $$('[data-time]').forEach(b => {
+      const on = Number(b.dataset.time) === v;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', on);
+    });
+  }
+  setWgTime(wgTime);
+  $$('[data-time]').forEach(b => b.addEventListener('click', () => setWgTime(Number(b.dataset.time))));
   $$('.seg').forEach(b => b.addEventListener('click', () => setOpponent(b.dataset.opponent)));
 
   let inLobby = false;   // 喺房入面但暫時返咗大廳
@@ -65,7 +77,7 @@
   function createRoom(game, players) {
     if (!confirmSwitch()) return;
     inLobby = false;
-    socket.emit('room:create', { game, name: myName(), playerId, opponent, players }, res => {
+    socket.emit('room:create', { game, name: myName(), playerId, opponent, players, timeLimit: game === 'wallgo' ? wgTime : 0 }, res => {
       if (res.error) return toast(res.error);
       store.set('dp_room', res.code);
     });
@@ -198,7 +210,8 @@
     if (!room.state) {
       show('#waiting');
       $('#waitCode').textContent = room.code;
-      $('#waitGame').textContent = room.gameName + (room.size > 2 ? `（${room.size} 人）` : '');
+      $('#waitGame').textContent = room.gameName + (room.size > 2 ? `（${room.size} 人）` : '') +
+        (room.game === 'wallgo' ? (room.options && room.options.timeLimit ? ` · 每步 ${room.options.timeLimit} 秒` : ' · 無限時') : '');
       $('#waitCount').textContent = `等緊玩家加入…（${room.players.length}/${room.size}）`;
       return;
     }
@@ -709,7 +722,7 @@
     let x1, y1, x2, y2;
     if (kind === 'h') { const r = Math.floor(idx / 7), c = idx % 7; x1 = WGM + c * WGC; x2 = x1 + WGC; y1 = y2 = WGM + (r + 1) * WGC; }
     else { const r = Math.floor(idx / 6), c = idx % 6; y1 = WGM + r * WGC; y2 = y1 + WGC; x1 = x2 = WGM + (c + 1) * WGC; }
-    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--wg${owner})" stroke-width="7" stroke-linecap="round" ${extra}/>`;
+    return `<line pointer-events="none" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--wg${owner})" stroke-width="7" stroke-linecap="round" ${extra}/>`;
   }
   function wgSideLine(cell, side, attrs) {
     const [x, y] = wgXY(cell);
@@ -732,20 +745,20 @@
       const fill = t >= 0 ? `color-mix(in srgb, var(--wg${t}) 45%, #f3d9a8)` : '#f3d9a8';
       const d = dests.find(m => m.to === i);
       let extra = '';
-      if (d && !d.breakEdge) extra = `<rect x="${x + 4}" y="${y + 4}" width="${WGC - 8}" height="${WGC - 8}" rx="6" fill="var(--accent)" fill-opacity=".28"/>`;
-      if (d && d.breakEdge) extra = `<rect x="${x + 5}" y="${y + 5}" width="${WGC - 10}" height="${WGC - 10}" rx="6" fill="none" stroke="var(--light-red)" stroke-width="2.5" stroke-dasharray="5 4"/>`;
+      if (d && !d.breakEdge) extra = `<rect pointer-events="none" x="${x + 4}" y="${y + 4}" width="${WGC - 8}" height="${WGC - 8}" rx="6" fill="var(--accent)" fill-opacity=".28"/>`;
+      if (d && d.breakEdge) extra = `<rect pointer-events="none" x="${x + 5}" y="${y + 5}" width="${WGC - 10}" height="${WGC - 10}" rx="6" fill="none" stroke="var(--light-red)" stroke-width="2.5" stroke-dasharray="5 4"/>`;
       const lm = st.lastMove && st.lastMove.to === i && !(wg.sel !== null)
-        ? `<rect x="${x + 2}" y="${y + 2}" width="${WGC - 4}" height="${WGC - 4}" rx="4" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="2"/>` : '';
+        ? `<rect pointer-events="none" x="${x + 2}" y="${y + 2}" width="${WGC - 4}" height="${WGC - 4}" rx="4" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="2"/>` : '';
       h += `<rect data-cell="${i}" x="${x}" y="${y}" width="${WGC}" height="${WGC}" fill="${fill}" stroke="#b08454" stroke-width="1"/>${extra}${lm}`;
     }
     // 牆（拆緊嗰幅唔畫）
     st.hw.forEach((o, idx) => { if (o >= 0 && !(wg.brk && wg.brk.kind === 'h' && wg.brk.idx === idx)) h += wgWallLine('h', idx, o); });
     st.vw.forEach((o, idx) => { if (o >= 0 && !(wg.brk && wg.brk.kind === 'v' && wg.brk.idx === idx)) h += wgWallLine('v', idx, o); });
-    h += `<rect x="${WGM}" y="${WGM}" width="${WGC * 7}" height="${WGC * 7}" fill="none" stroke="#5b3a17" stroke-width="5"/>`;
+    h += `<rect pointer-events="none" x="${WGM}" y="${WGM}" width="${WGC * 7}" height="${WGC * 7}" fill="none" stroke="#5b3a17" stroke-width="5"/>`;
     // 起牆位
     if (mine && st.phase === 'play' && wg.sel !== null && wg.dest !== null) {
       for (const side of WG.buildableSides(sim, wg.dest)) {
-        h += wgSideLine(wg.dest, side, `stroke="var(--wg${room.you})" stroke-opacity=".45" stroke-width="9" stroke-linecap="round" stroke-dasharray="6 5"`);
+        h += wgSideLine(wg.dest, side, `pointer-events="none" stroke="var(--wg${room.you})" stroke-opacity=".45" stroke-width="9" stroke-linecap="round" stroke-dasharray="6 5"`);
         h += wgSideLine(wg.dest, side, `data-side="${side}" class="wg-slot" stroke-width="22" stroke-opacity="0" stroke="#000"`);
       }
     }
@@ -756,12 +769,12 @@
       const selected = p.id === wg.sel;
       const stroke = selected ? '#fff' : 'rgba(0,0,0,.45)';
       const sw = selected ? 3.5 : 1.5;
-      const click = mine && st.phase === 'play' && p.owner === room.you ? `data-piece="${p.id}"` : '';
+      const click = mine && st.phase === 'play' && p.owner === room.you ? `data-piece="${p.id}"` : 'pointer-events="none"';
       if (p.kind === 'square') h += `<rect ${click} x="${cx - 14}" y="${cy - 14}" width="28" height="28" rx="4" fill="var(--wg${p.owner})" stroke="${stroke}" stroke-width="${sw}"/>`;
       else h += `<circle ${click} cx="${cx}" cy="${cy}" r="15" fill="var(--wg${p.owner})" stroke="${stroke}" stroke-width="${sw}"/>`;
       if (selected && wg.dest !== null && wg.dest !== st.pieces.find(q => q.id === p.id).cell) {
         const [ox, oy] = wgXY(st.pieces.find(q => q.id === p.id).cell);
-        h += `<circle cx="${ox + WGC / 2}" cy="${oy + WGC / 2}" r="6" fill="var(--wg${p.owner})" fill-opacity=".5"/>`;
+        h += `<circle pointer-events="none" cx="${ox + WGC / 2}" cy="${oy + WGC / 2}" r="6" fill="var(--wg${p.owner})" fill-opacity=".5"/>`;
       }
     }
     return h + '</svg>';
@@ -785,19 +798,19 @@
     const who = esc((room.players[st.turn] || {}).name || '');
     let help = '';
     if (st.phase === 'place') {
-      setStatus(mine ? '輪到你擺棋：揀方棋或圓棋，再撳空格' : `${who} 擺緊棋…`, mine, false);
+      setStatus(mine ? '輪到你擺棋：揀方棋或圓棋，再撳空格' : `${who} 擺緊棋…`, mine, !!st.deadline);
     } else if (st.phase === 'play') {
-      if (!mine) setStatus(`${who} 行緊…`, false, false);
+      if (!mine) setStatus(`${who} 行緊…`, false, !!st.deadline);
       else {
         const canMove = WG.canMoveAny(st, room.you);
         if (wg.sel === null) {
-          setStatus(canMove ? '輪到你：揀一粒自己嘅棋' : '你嘅棋都行唔到：揀一粒棋，喺旁邊起牆', true, false);
+          setStatus(canMove ? '輪到你：揀一粒自己嘅棋' : '你嘅棋都行唔到：揀一粒棋，喺旁邊起牆', true, !!st.deadline);
           if (canMove && wgAllowBreak(st)) help = '紅色虛線格要用破牆道具先去得（每人只得一次）。';
         } else if (wg.dest === null) {
-          setStatus('揀目的地（再撳棋子取消）', true, false);
+          setStatus('揀目的地（再撳棋子取消）', true, !!st.deadline);
         } else {
           const sides = WG.buildableSides(wgSim(st), wg.dest);
-          setStatus(sides.length ? '揀一邊起牆（虛線位置）' : '呢格四邊都有牆，起唔到牆', true, false);
+          setStatus(sides.length ? '揀一邊起牆（虛線位置）' : '呢格四邊都有牆，起唔到牆', true, !!st.deadline);
         }
       }
     }

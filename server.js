@@ -50,6 +50,7 @@ function roomView(room, seat) {
     you: seat,
     players: room.players.map(p => ({ name: p.name, connected: !!(p.bot || p.socketId), bot: !!p.bot })),
     vsBot: room.bots.length > 0,
+    options: room.options,
     size: room.size,
     score: room.score,
     round: room.round,
@@ -127,7 +128,7 @@ function startRound(room) {
   room.round++;
   room.rematch = new Array(room.size).fill(false);
   room.botMem = {};
-  room.state = GAMES[room.game].create((room.round - 1) % room.size, room.size); // 每局輪流先手
+  room.state = GAMES[room.game].create((room.round - 1) % room.size, room.size, room.options); // 每局輪流先手
   afterChange(room);
 }
 
@@ -168,6 +169,7 @@ io.on('connection', socket => {
       players: [{ id: playerId, name: cleanName(msg.name), socketId: null }],
       state: null, score: new Array(size).fill(0), round: 0, rematch: new Array(size).fill(false),
       timer: null, lastActive: Date.now(), bots: [], botMem: {}, botTimer: null,
+      options: { timeLimit: [0, 60].includes(Number(msg.timeLimit)) ? Number(msg.timeLimit) : 0 },
     };
     rooms.set(room.code, room);
     attach(socket, room, 0);
